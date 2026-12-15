@@ -1,0 +1,463 @@
+package warmup
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"cpa-auth-warmup/internal/abi"
+)
+
+type stubUsageClient struct {
+	authFiles map[string]abi.HostAuthGetResponse
+	httpResp  abi.HostHTTPDoResponse
+	httpErr   error
+	lastReq   abi.HostHTTPDoRequest
+}
+
+func (s *stubUsageClient) GetAuthFile(authIndex string) (abi.HostAuthGetResponse, error) {
+	resp, ok := s.authFiles[authIndex]
+	if !ok {
+		return abi.HostAuthGetResponse{}, errors.New("not found")
+	}
+	return resp, nil
+}
+
+func (s *stubUsageClient) DoHostHTTP(req abi.HostHTTPDoRequest) (abi.HostHTTPDoResponse, error) {
+	s.lastReq = req
+	return s.httpResp, s.httpErr
+}
+
+func makeFakeJWT(claims map[string]any) string {
+	hdr := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"none"}`))
+	rawClaims, _ := json.Marshal(claims)
+	payload := base64.RawURLEncoding.EncodeToString(rawClaims)
+	return hdr + "." + payload + ".sig"
+}
+
+func TestFetchCodexUsageAndJWTAccountID(t *testing.T) {
+	jwt := makeFakeJWT(map[string]any{
+		"https://api.openai.com/auth": map[string]any{
+			"chatgpt_account_id": "acct-from-jwt",
+		},
+	})
+	authJSON, _ := json.Marshal(map[string]any{
+		"type":         "codex",
+		"access_token": "tok-123",
+		"id_token":     jwt,
+	})
+	apiKeyJSON, _ := json.Marshal(map[string]any{
+		"type":    "codex",
+		"api_key": "sk-only",
+	})
+
+	usageBody := []byte(`{
+		"rate_limit": {
+			"allowed": true,
+			"limit_reached": false,
+			"primary_window": {
+				"used_percent": 0,
+				"limit_window_seconds": 18000,
+				"reset_after_seconds": 16000,
+				"reset_at": 1800000000
+			},
+			"secondary_window": {
+				"used_percent": 42,
+				"limit_window_seconds": 604800,
+				"reset_after_seconds": 300000,
+				"reset_at": 1800300000
+			}
+		}
+	}`)
+
+	client := &stubUsageClient{
+		authFiles: map[string]abi.HostAuthGetResponse{
+			"oauth-1":  {AuthIndex: "oauth-1", JSON: authJSON},
+			"apikey-1": {AuthIndex: "apikey-1", JSON: apiKeyJSON},
+		},
+		httpResp: abi.HostHTTPDoResponse{
+			StatusCode: http.StatusOK,
+			Body:       usageBody,
+		},
+	}
+
+	snap, err := FetchCodexUsage(client, "oauth-1", DefaultUserAgent, 10*time.Second)
+	if err != nil {
+		t.Fatalf("FetchCodexUsage failed: %v", err)
+	}
+	if !snap.Allowed || snap.LimitReached || snap.PrimaryWindow == nil || snap.SecondaryWindow == nil {
+		t.Fatalf("unexpected snapshot: %+v", snap)
+	}
+	if snap.SecondaryWindow.UsedPercent != 42 || snap.SecondaryWindow.ResetAt != 1800300000 {
+		t.Fatalf("unexpected secondary window: %+v", snap.SecondaryWindow)
+	}
+	if got := client.lastReq.Headers["Chatgpt-Account-Id"]; len(got) != 1 || got[0] != "acct-from-jwt" {
+		t.Fatalf("expected Chatgpt-Account-Id from JWT, got %v", got)
+	}
+
+	// Non-OAuth entry without access_token must return ErrNotOAuth.
+	if _, err := FetchCodexUsage(client, "apikey-1", DefaultUserAgent, 10*time.Second); !errors.Is(err, ErrNotOAuth) {
+		t.Fatalf("expected ErrNotOAuth, got %v", err)
+	}
+
+	// socks5h:// must normalize cleanly to socks5:// for Go stdlib http.ProxyURL.
+	parsedProxy, err := normalizeProxyURL("socks5h://user:pass@127.0.0.1:1080")
+	if err != nil {
+		t.Fatalf("normalizeProxyURL failed: %v", err)
+	}
+	if parsedProxy.Scheme != "socks5" || parsedProxy.Host != "127.0.0.1:1080" {
+		t.Fatalf("unexpected normalized proxy URL: %s", parsedProxy.String())
+	}
+}
+
+func TestSchedulerActiveWindowZeroPercentDoesNotTrigger(t *testing.T) {
+	now := time.Date(2026, 12, 15, 23, 0, 0, 0, time.UTC)
+	resetAt := now.Add(16000 * time.Second)
+	weeklyResetAt := now.Add(72 * time.Hour)
+
+	cfg := DefaultConfig()
+	cfg.AutoWarmupEnabled = true
+	cfg.AutoWarmupDelaySeconds = 15
+
+	authClient := stubHostAuthClient{
+		files: []abi.HostAuthFileEntry{
+			{AuthIndex: "codex-1", Name: "c1.json", Provider: "codex"},
+		},
+	}
+
+	var triggerCount int32
+	s := NewScheduler(cfg, authClient, nil, func(authIndex, model, effort, prompt string) TriggerResponse {
+		atomic.AddInt32(&triggerCount, 1)
+		return TriggerResponse{OK: true, StatusCode: 200}
+	})
+	s.now = func() time.Time { return now }
+	s.stagger = 0
+	s.postWarmupRefreshDelay = 0
+	s.usageFetcher = func(authIndex, userAgent string, timeout time.Duration) (*WhamUsageSnapshot, error) {
+		return &WhamUsageSnapshot{
+			Allowed:      true,
+			LimitReached: false,
+			PrimaryWindow: &WhamWindow{
+				UsedPercent:        0, // stays 0 even when active!
+				LimitWindowSeconds: 18000,
+				ResetAfterSeconds:  16000,
+				ResetAt:            resetAt.Unix(),
+			},
+			SecondaryWindow: &WhamWindow{
+				UsedPercent:        35,
+				LimitWindowSeconds: 604800,
+				ResetAfterSeconds:  259200,
+				ResetAt:            weeklyResetAt.Unix(),
+			},
+		}, nil
+	}
+
+	s.RunOnce(context.Background())
+
+	if atomic.LoadInt32(&triggerCount) != 0 {
+		t.Fatalf("active 5h window with used_percent=0 must NOT trigger, got %d triggers", triggerCount)
+	}
+
+	q := s.QuotaFor("codex-1")
+	if q == nil {
+		t.Fatal("expected QuotaStatus to be populated")
+	}
+	if !q.WindowActive {
+		t.Fatal("expected WindowActive=true")
+	}
+	if q.PrimaryResetAt != resetAt.Format(time.RFC3339) {
+		t.Fatalf("expected PrimaryResetAt=%s, got %s", resetAt.Format(time.RFC3339), q.PrimaryResetAt)
+	}
+	if q.SecondaryResetAt != weeklyResetAt.Format(time.RFC3339) {
+		t.Fatalf("expected SecondaryResetAt=%s, got %s", weeklyResetAt.Format(time.RFC3339), q.SecondaryResetAt)
+	}
+	expectedNext := resetAt.Add(15 * time.Second).Format(time.RFC3339)
+	if q.NextAutoWarmupAt != expectedNext {
+		t.Fatalf("expected NextAutoWarmupAt=%s, got %s", expectedNext, q.NextAutoWarmupAt)
+	}
+}
+
+func TestSchedulerIdleWindowTriggersOnceAndRespectsCooldown(t *testing.T) {
+	now := time.Date(2026, 12, 16, 4, 0, 0, 0, time.UTC)
+
+	cfg := DefaultConfig()
+	cfg.AutoWarmupEnabled = true
+	cfg.AutoWarmupDelaySeconds = 15
+
+	authClient := stubHostAuthClient{
+		files: []abi.HostAuthFileEntry{
+			{AuthIndex: "codex-idle-nil", Name: "c1.json", Provider: "codex"},
+			{AuthIndex: "codex-idle-full", Name: "c2.json", Provider: "codex"},
+		},
+	}
+
+	triggered := map[string]int{}
+	var seenPrompts []string
+	s := NewScheduler(cfg, authClient, nil, func(authIndex, model, effort, prompt string) TriggerResponse {
+		triggered[authIndex]++
+		seenPrompts = append(seenPrompts, prompt)
+		return TriggerResponse{OK: true, StatusCode: 200, Model: model, AuthIndex: authIndex}
+	})
+	s.now = func() time.Time { return now }
+	s.stagger = 0
+	s.postWarmupRefreshDelay = 0
+	s.usageFetcher = func(authIndex, userAgent string, timeout time.Duration) (*WhamUsageSnapshot, error) {
+		if authIndex == "codex-idle-nil" {
+			return &WhamUsageSnapshot{
+				Allowed:       true,
+				PrimaryWindow: nil,
+			}, nil
+		}
+		return &WhamUsageSnapshot{
+			Allowed: true,
+			PrimaryWindow: &WhamWindow{
+				UsedPercent:        0,
+				LimitWindowSeconds: 18000,
+				ResetAfterSeconds:  17995, // >= limit - 10 => idle/just-reset
+				ResetAt:            now.Add(17995 * time.Second).Unix(),
+			},
+		}, nil
+	}
+
+	// First pass triggers each idle account once.
+	s.RunOnce(context.Background())
+	if triggered["codex-idle-nil"] != 1 || triggered["codex-idle-full"] != 1 {
+		t.Fatalf("expected 1 trigger each, got %+v", triggered)
+	}
+	for _, p := range seenPrompts {
+		if p != FixedPrompt {
+			t.Fatalf("expected default prompt %q, got %q", FixedPrompt, p)
+		}
+	}
+
+	// Second pass 30 minutes later must NOT re-trigger due to 4h30m hard cooldown.
+	now = now.Add(30 * time.Minute)
+	s.RunOnce(context.Background())
+	if triggered["codex-idle-nil"] != 1 || triggered["codex-idle-full"] != 1 {
+		t.Fatalf("hard cooldown violated, got %+v", triggered)
+	}
+
+	q := s.QuotaFor("codex-idle-nil")
+	if q == nil || !q.LastAutoWarmupOK || q.LastAutoWarmupAt == "" {
+		t.Fatalf("expected recorded last_auto_warmup_ok=true, got %+v", q)
+	}
+}
+
+func TestSchedulerSafetyGuardsSkipIneligible(t *testing.T) {
+	now := time.Date(2026, 12, 16, 4, 0, 0, 0, time.UTC)
+
+	cfg := DefaultConfig()
+	cfg.AutoWarmupEnabled = true
+
+	authClient := stubHostAuthClient{
+		files: []abi.HostAuthFileEntry{
+			{AuthIndex: "weekly-full", Provider: "codex"},
+			{AuthIndex: "not-allowed", Provider: "codex"},
+			{AuthIndex: "limit-reached", Provider: "codex"},
+			{AuthIndex: "disabled-one", Provider: "codex", Disabled: true},
+			{AuthIndex: "unavail-one", Provider: "codex", Unavailable: true},
+			{AuthIndex: "unknown-plugin", Provider: "unknown"},
+		},
+	}
+
+	var triggers int32
+	s := NewScheduler(cfg, authClient, nil, func(authIndex, model, effort, prompt string) TriggerResponse {
+		atomic.AddInt32(&triggers, 1)
+		return TriggerResponse{OK: true, StatusCode: 200}
+	})
+	s.now = func() time.Time { return now }
+	s.stagger = 0
+	s.postWarmupRefreshDelay = 0
+	s.usageFetcher = func(authIndex, userAgent string, timeout time.Duration) (*WhamUsageSnapshot, error) {
+		switch authIndex {
+		case "weekly-full":
+			return &WhamUsageSnapshot{
+				Allowed:         true,
+				SecondaryWindow: &WhamWindow{UsedPercent: 100},
+			}, nil
+		case "not-allowed":
+			return &WhamUsageSnapshot{Allowed: false}, nil
+		case "limit-reached":
+			return &WhamUsageSnapshot{Allowed: true, LimitReached: true}, nil
+		default:
+			return &WhamUsageSnapshot{Allowed: true}, nil
+		}
+	}
+
+	s.RunOnce(context.Background())
+
+	if atomic.LoadInt32(&triggers) != 0 {
+		t.Fatalf("ineligible accounts must never trigger, got %d", triggers)
+	}
+}
+
+func TestSchedulerErrorBackoffPreventsSpam(t *testing.T) {
+	now := time.Date(2026, 12, 16, 4, 0, 0, 0, time.UTC)
+
+	cfg := DefaultConfig()
+	cfg.AutoWarmupEnabled = true
+
+	authClient := stubHostAuthClient{
+		files: []abi.HostAuthFileEntry{
+			{AuthIndex: "codex-err", Provider: "codex"},
+		},
+	}
+
+	var triggers int32
+	s := NewScheduler(cfg, authClient, nil, func(authIndex, model, effort, prompt string) TriggerResponse {
+		atomic.AddInt32(&triggers, 1)
+		return TriggerResponse{OK: false, StatusCode: 429, Error: "rate limited"}
+	})
+	s.now = func() time.Time { return now }
+	s.stagger = 0
+	s.postWarmupRefreshDelay = 0
+	s.usageFetcher = func(authIndex, userAgent string, timeout time.Duration) (*WhamUsageSnapshot, error) {
+		return &WhamUsageSnapshot{Allowed: true, PrimaryWindow: nil}, nil
+	}
+
+	// Attempt 1 fails -> enters 5m backoff.
+	s.RunOnce(context.Background())
+	if atomic.LoadInt32(&triggers) != 1 {
+		t.Fatalf("expected 1 trigger on initial attempt, got %d", triggers)
+	}
+
+	// 2 minutes later -> still in 5m backoff, must not retry.
+	now = now.Add(2 * time.Minute)
+	s.RunOnce(context.Background())
+	if atomic.LoadInt32(&triggers) != 1 {
+		t.Fatalf("expected backoff to prevent retry at +2m, got %d", triggers)
+	}
+
+	// 6 minutes later -> 5m backoff expired -> 2nd attempt fails -> enters 15m backoff.
+	now = now.Add(4 * time.Minute)
+	s.RunOnce(context.Background())
+	if atomic.LoadInt32(&triggers) != 2 {
+		t.Fatalf("expected 2nd attempt after 5m backoff, got %d", triggers)
+	}
+
+	// 10 minutes later -> still in 15m backoff, must not retry.
+	now = now.Add(10 * time.Minute)
+	s.RunOnce(context.Background())
+	if atomic.LoadInt32(&triggers) != 2 {
+		t.Fatalf("expected 15m backoff to block retry, got %d", triggers)
+	}
+}
+
+func TestSchedulerToggleAndCleanStop(t *testing.T) {
+	cfg := DefaultConfig()
+	authClient := stubHostAuthClient{files: []abi.HostAuthFileEntry{}}
+	h := NewHandler(cfg, NewNonceStore(), authClient)
+	s := NewScheduler(cfg, authClient, nil, h.Trigger)
+	s.usageFetcher = func(authIndex, userAgent string, timeout time.Duration) (*WhamUsageSnapshot, error) {
+		return &WhamUsageSnapshot{Allowed: true}, nil
+	}
+	h.SetScheduler(s)
+
+	// Enable via POST /auto-warmup with custom prompt.
+	respOn := h.HandleManagement(abi.ManagementRequest{
+		Method: http.MethodPost,
+		Path:   "/v0/management/plugins/cpa-auth-warmup/auto-warmup",
+		Body:   []byte(`{"enabled":true,"model":"gpt-5.4","reasoning_effort":"medium","prompt":"ping!","scan_now":true}`),
+	})
+	if respOn.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", respOn.StatusCode, string(respOn.Body))
+	}
+	var outOn AutoWarmupResponse
+	if err := json.Unmarshal(respOn.Body, &outOn); err != nil {
+		t.Fatalf("unmarshal failed: %v", err)
+	}
+	if !outOn.OK || !outOn.AutoWarmup.Enabled || outOn.AutoWarmup.Model != "gpt-5.4" || outOn.AutoWarmup.ReasoningEffort != "medium" || outOn.AutoWarmup.Prompt != "ping!" {
+		t.Fatalf("unexpected enable response: %+v", outOn)
+	}
+
+	// Disable via POST /auto-warmup.
+	respOff := h.HandleManagement(abi.ManagementRequest{
+		Method: http.MethodPost,
+		Path:   "/v0/management/plugins/cpa-auth-warmup/auto-warmup",
+		Body:   []byte(`{"enabled":false}`),
+	})
+	var outOff AutoWarmupResponse
+	if err := json.Unmarshal(respOff.Body, &outOff); err != nil {
+		t.Fatalf("unmarshal failed: %v", err)
+	}
+	if !outOff.OK || outOff.AutoWarmup.Enabled {
+		t.Fatalf("unexpected disable response: %+v", outOff)
+	}
+
+	// Stop is idempotent and exits cleanly.
+	s.Stop()
+	s.Stop()
+}
+
+func TestHandlerAuthsPopulatesQuotaEvenWhenAutoWarmupDisabled(t *testing.T) {
+	now := time.Date(2026, 12, 15, 23, 0, 0, 0, time.UTC)
+	resetAt := now.Add(4 * time.Hour)
+	weeklyResetAt := now.Add(96 * time.Hour)
+
+	cfg := DefaultConfig()
+	cfg.AutoWarmupEnabled = false
+
+	authClient := stubHostAuthClient{
+		files: []abi.HostAuthFileEntry{
+			{AuthIndex: "codex-1", Name: "c1.json", Provider: "codex"},
+			{AuthIndex: "unknown-1", Name: "plugin-data/mistral-bridge/state.json", Provider: "unknown"},
+		},
+	}
+
+	var triggers int32
+	h := NewHandler(cfg, NewNonceStore(), authClient)
+	s := NewScheduler(cfg, authClient, nil, func(authIndex, model, effort, prompt string) TriggerResponse {
+		atomic.AddInt32(&triggers, 1)
+		return TriggerResponse{OK: true, StatusCode: 200}
+	})
+	s.now = func() time.Time { return now }
+	s.usageFetcher = func(authIndex, userAgent string, timeout time.Duration) (*WhamUsageSnapshot, error) {
+		return &WhamUsageSnapshot{
+			Allowed: true,
+			PrimaryWindow: &WhamWindow{
+				UsedPercent:        5,
+				LimitWindowSeconds: 18000,
+				ResetAfterSeconds:  14400,
+				ResetAt:            resetAt.Unix(),
+			},
+			SecondaryWindow: &WhamWindow{
+				UsedPercent:        53,
+				LimitWindowSeconds: 604800,
+				ResetAfterSeconds:  345600,
+				ResetAt:            weeklyResetAt.Unix(),
+			},
+		}, nil
+	}
+	h.SetScheduler(s)
+
+	resp := h.HandleManagement(abi.ManagementRequest{
+		Method: http.MethodGet,
+		Path:   "/v0/management/plugins/cpa-auth-warmup/auths",
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200, got %d", resp.StatusCode)
+	}
+
+	var parsed AuthsResponse
+	if err := json.Unmarshal(resp.Body, &parsed); err != nil {
+		t.Fatalf("unmarshal failed: %v", err)
+	}
+	if len(parsed.Auths) != 1 || parsed.Auths[0].AuthIndex != "codex-1" {
+		t.Fatalf("expected only codex-1 in auths, got %+v", parsed.Auths)
+	}
+	if parsed.AutoWarmup == nil || parsed.AutoWarmup.Enabled {
+		t.Fatalf("expected auto_warmup.enabled=false, got %+v", parsed.AutoWarmup)
+	}
+	q := parsed.Auths[0].Quota
+	if q == nil || !q.WindowActive || q.PrimaryResetAt != resetAt.Format(time.RFC3339) || q.SecondaryResetAt != weeklyResetAt.Format(time.RFC3339) || q.SecondaryUsedPercent != 53 {
+		t.Fatalf("expected populated 5h & weekly quota, got %+v", q)
+	}
+	if atomic.LoadInt32(&triggers) != 0 {
+		t.Fatalf("GET /auths must never trigger warmup, got %d", triggers)
+	}
+}

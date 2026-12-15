@@ -1,0 +1,2174 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>认证预热 · CPA 插件</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64' width='64' height='64'%3E%3Cdefs%3E%3ClinearGradient id='bg' x1='0%25' y1='0%25' x2='100%25' y2='100%25'%3E%3Cstop offset='0%25' stop-color='%232563EB'/%3E%3Cstop offset='100%25' stop-color='%2306B6D4'/%3E%3C/linearGradient%3E%3ClinearGradient id='bolt' x1='0%25' y1='0%25' x2='100%25' y2='100%25'%3E%3Cstop offset='0%25' stop-color='%23FFFFFF'/%3E%3Cstop offset='100%25' stop-color='%23FEF08A'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='64' height='64' rx='15' fill='url(%23bg)'/%3E%3Ccircle cx='32' cy='32' r='22' fill='none' stroke='%23FFFFFF' stroke-opacity='0.22' stroke-width='2.5' stroke-dasharray='96 36' stroke-linecap='round'/%3E%3Cpath d='M35.5 14L20.5 34.5H31L28.5 50L43.5 29.5H33L35.5 14Z' fill='url(%23bolt)'/%3E%3C/svg%3E">
+  <style>
+    :root {
+      --bg: #f6f8fb;
+      --surface: #ffffff;
+      --surface-subtle: #f8fafc;
+      --border: #e2e8f0;
+      --border-strong: #cbd5e1;
+      --text: #0f172a;
+      --text-secondary: #475569;
+      --text-muted: #64748b;
+      --primary: #2563eb;
+      --primary-hover: #1d4ed8;
+      --primary-soft: #eff6ff;
+      --primary-border: #bfdbfe;
+      --success: #15803d;
+      --success-bg: #f0fdf4;
+      --success-border: #bbf7d0;
+      --danger: #b91c1c;
+      --danger-bg: #fef2f2;
+      --danger-border: #fecaca;
+      --warning: #b45309;
+      --warning-bg: #fffbeb;
+      --warning-border: #fde68a;
+      --neutral-bg: #f1f5f9;
+      --neutral-text: #475569;
+      --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.05);
+      --shadow-md: 0 4px 12px rgba(15, 23, 42, 0.06);
+      --radius-sm: 6px;
+      --radius-md: 10px;
+      --radius-lg: 12px;
+      --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+      --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", monospace;
+    }
+
+    * {
+      box-sizing: border-box;
+    }
+
+    body {
+      margin: 0;
+      min-height: 100vh;
+      background: var(--bg);
+      color: var(--text);
+      font-family: var(--font-sans);
+      font-size: 14px;
+      line-height: 1.5;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    .page {
+      max-width: 1180px;
+      margin: 0 auto;
+      padding: 28px 68px 40px 20px;
+    }
+
+    /* Top bar */
+    .topbar {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-lg);
+      box-shadow: var(--shadow-sm);
+      padding: 16px 20px;
+      margin-bottom: 18px;
+    }
+
+    .topbar-main {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px 20px;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      min-width: 0;
+    }
+
+    .brand-icon {
+      width: 38px;
+      height: 38px;
+      border-radius: 10px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+      overflow: hidden;
+      box-shadow: 0 2px 6px rgba(37, 99, 235, 0.22);
+    }
+
+    .brand-icon svg {
+      width: 100%;
+      height: 100%;
+      display: block;
+    }
+
+    .brand-title {
+      margin: 0;
+      font-size: 17px;
+      font-weight: 600;
+      color: var(--text);
+      line-height: 1.3;
+    }
+
+    .brand-sub {
+      margin: 2px 0 0;
+      font-size: 12px;
+      color: var(--text-muted);
+    }
+
+    .toolbar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .field-group {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      background: var(--surface-subtle);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      padding: 4px 6px 4px 10px;
+    }
+
+    .field-label {
+      font-size: 12px;
+      font-weight: 500;
+      color: var(--text-secondary);
+      white-space: nowrap;
+    }
+
+    .model-select {
+      min-width: 156px;
+      max-width: 220px;
+      border: 1px solid transparent;
+      border-radius: var(--radius-sm);
+      background: var(--surface);
+      color: var(--text);
+      font-family: var(--font-mono);
+      font-size: 13px;
+      padding: 5px 8px;
+      outline: none;
+      cursor: pointer;
+      transition: border-color 0.15s ease, box-shadow 0.15s ease;
+    }
+
+    .model-input {
+      width: 150px;
+      border: 1px solid transparent;
+      border-radius: var(--radius-sm);
+      background: var(--surface);
+      color: var(--text);
+      font-family: var(--font-mono);
+      font-size: 13px;
+      padding: 5px 8px;
+      outline: none;
+      transition: border-color 0.15s ease, box-shadow 0.15s ease;
+    }
+
+    .model-input[hidden] {
+      display: none;
+    }
+
+    .model-select:focus,
+    .model-input:focus,
+    .effort-select:focus,
+    .prompt-input:focus {
+      border-color: var(--primary);
+      box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.12);
+    }
+
+    .effort-select {
+      border: 1px solid transparent;
+      border-radius: var(--radius-sm);
+      background: var(--surface);
+      color: var(--text);
+      font-family: inherit;
+      font-size: 13px;
+      padding: 5px 8px;
+      outline: none;
+      cursor: pointer;
+      transition: border-color 0.15s ease, box-shadow 0.15s ease;
+    }
+
+    .prompt-input {
+      width: 152px;
+      border: 1px solid transparent;
+      border-radius: var(--radius-sm);
+      background: var(--surface);
+      color: var(--text);
+      font-family: inherit;
+      font-size: 13px;
+      padding: 5px 8px;
+      outline: none;
+      transition: border-color 0.15s ease, box-shadow 0.15s ease;
+    }
+
+    .auto-toggle {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      height: 34px;
+      padding: 0 11px;
+      border-radius: var(--radius-md);
+      border: 1px solid var(--border);
+      background: var(--surface-subtle);
+      color: var(--text-secondary);
+      font-size: 12.5px;
+      font-weight: 500;
+      cursor: pointer;
+      white-space: nowrap;
+      user-select: none;
+      transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+    }
+
+    .auto-toggle:hover:not(.is-busy) {
+      border-color: var(--border-strong);
+      color: var(--text);
+    }
+
+    .auto-toggle.is-on {
+      background: var(--success-bg);
+      border-color: var(--success-border);
+      color: var(--success);
+    }
+
+    .auto-toggle.is-busy {
+      opacity: 0.65;
+      cursor: wait;
+    }
+
+    .auto-toggle input {
+      position: absolute;
+      opacity: 0;
+      width: 1px;
+      height: 1px;
+      pointer-events: none;
+    }
+
+    .switch-track {
+      position: relative;
+      width: 30px;
+      height: 17px;
+      border-radius: 999px;
+      background: #cbd5e1;
+      transition: background-color 0.15s ease;
+      flex-shrink: 0;
+    }
+
+    .switch-track::after {
+      content: "";
+      position: absolute;
+      top: 2px;
+      left: 2px;
+      width: 13px;
+      height: 13px;
+      border-radius: 50%;
+      background: #ffffff;
+      box-shadow: 0 1px 2px rgba(15, 23, 42, 0.2);
+      transition: transform 0.15s ease;
+    }
+
+    .auto-toggle.is-on .switch-track {
+      background: #16a34a;
+    }
+
+    .auto-toggle.is-on .switch-track::after {
+      transform: translateX(13px);
+    }
+
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      height: 34px;
+      padding: 0 12px;
+      border-radius: var(--radius-md);
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--text);
+      font-family: inherit;
+      font-size: 13px;
+      font-weight: 500;
+      cursor: pointer;
+      white-space: nowrap;
+      transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease, box-shadow 0.15s ease;
+    }
+
+    .btn:hover:not(:disabled) {
+      background: var(--surface-subtle);
+      border-color: var(--border-strong);
+    }
+
+    .btn:active:not(:disabled) {
+      transform: translateY(0.5px);
+    }
+
+    .btn:disabled {
+      opacity: 0.6;
+      cursor: not-allowed;
+    }
+
+    .btn-primary {
+      background: var(--primary);
+      border-color: var(--primary);
+      color: #ffffff;
+    }
+
+    .btn-primary:hover:not(:disabled) {
+      background: var(--primary-hover);
+      border-color: var(--primary-hover);
+    }
+
+    .btn-ghost {
+      background: transparent;
+      border-color: transparent;
+      color: var(--text-secondary);
+    }
+
+    .btn-ghost:hover:not(:disabled) {
+      background: var(--neutral-bg);
+      border-color: transparent;
+      color: var(--text);
+    }
+
+    .key-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: #cbd5e1;
+      flex-shrink: 0;
+    }
+
+    .key-dot.configured {
+      background: #16a34a;
+    }
+
+    /* Management key drawer */
+    .key-drawer {
+      margin-top: 14px;
+      padding-top: 14px;
+      border-top: 1px solid var(--border);
+      display: none;
+    }
+
+    .key-drawer.open {
+      display: block;
+    }
+
+    .key-drawer-inner {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .key-drawer-hint {
+      width: 100%;
+      font-size: 12.5px;
+      color: var(--text-secondary);
+      margin-bottom: 2px;
+    }
+
+    .key-drawer-hint.error {
+      color: var(--danger);
+    }
+
+    .key-input-wrap {
+      position: relative;
+      flex: 1 1 280px;
+      max-width: 440px;
+    }
+
+    .key-input {
+      width: 100%;
+      height: 34px;
+      padding: 0 36px 0 11px;
+      border: 1px solid var(--border-strong);
+      border-radius: var(--radius-md);
+      background: var(--surface);
+      color: var(--text);
+      font-family: var(--font-mono);
+      font-size: 13px;
+      outline: none;
+    }
+
+    .key-input:focus {
+      border-color: var(--primary);
+      box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.12);
+    }
+
+    .key-eye-btn {
+      position: absolute;
+      right: 4px;
+      top: 50%;
+      transform: translateY(-50%);
+      width: 28px;
+      height: 26px;
+      border: none;
+      background: transparent;
+      color: var(--text-muted);
+      border-radius: var(--radius-sm);
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .key-eye-btn:hover {
+      background: var(--neutral-bg);
+      color: var(--text);
+    }
+
+    /* Status bar */
+    .status-strip {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px 16px;
+      margin-bottom: 14px;
+      padding: 0 2px;
+      font-size: 12.5px;
+      color: var(--text-muted);
+    }
+
+    .status-counts {
+      display: inline-flex;
+      align-items: center;
+      gap: 12px;
+    }
+
+    .banner {
+      display: none;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 12px 14px;
+      margin-bottom: 16px;
+      border-radius: var(--radius-md);
+      border: 1px solid var(--danger-border);
+      background: var(--danger-bg);
+      color: var(--danger);
+      font-size: 13px;
+    }
+
+    .banner.show {
+      display: flex;
+    }
+
+    .banner.info {
+      border-color: var(--primary-border);
+      background: var(--primary-soft);
+      color: #1e40af;
+    }
+
+    /* Card grid */
+    .auth-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(330px, 1fr));
+      gap: 14px;
+    }
+
+    .auth-card {
+      background: var(--surface);
+      border: 1px solid #e6ebf2;
+      border-radius: 14px;
+      box-shadow: var(--shadow-sm);
+      padding: 16px 18px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      min-width: 0;
+      transition: border-color 0.15s ease, box-shadow 0.15s ease;
+    }
+
+    .auth-card:hover {
+      border-color: var(--border-strong);
+      box-shadow: var(--shadow-md);
+    }
+
+    .auth-card.is-disabled {
+      background: #fcfcfd;
+    }
+
+    .card-header {
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+      min-width: 0;
+    }
+
+    .card-head-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      min-width: 0;
+    }
+
+    .card-name {
+      font-size: 14.5px;
+      font-weight: 600;
+      color: var(--text);
+      line-height: 1.35;
+      min-width: 0;
+      flex: 1;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .card-sub {
+      font-size: 12px;
+      color: var(--text-muted);
+      line-height: 1.4;
+      min-height: 17px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 11.5px;
+      font-weight: 500;
+      line-height: 1.45;
+      border: 1px solid transparent;
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+
+    .pill-enabled {
+      background: var(--success-bg);
+      border-color: var(--success-border);
+      color: var(--success);
+    }
+
+    .pill-disabled {
+      background: var(--neutral-bg);
+      border-color: var(--border);
+      color: var(--neutral-text);
+    }
+
+    .pill-status-warn {
+      background: var(--warning-bg);
+      border-color: var(--warning-border);
+      color: var(--warning);
+    }
+
+    .card-meta {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      font-size: 11.5px;
+      color: var(--text-muted);
+      min-width: 0;
+    }
+
+    .auth-index {
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+      color: var(--text-muted);
+      background: #f8fafc;
+      border: 1px solid #eef2f6;
+      border-radius: var(--radius-sm);
+      padding: 2px 6px;
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .models-hint {
+      font-size: 11.5px;
+      color: var(--text-muted);
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+
+    .card-actions {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      margin-top: auto;
+      padding-top: 2px;
+    }
+
+    .trigger-btn {
+      width: 100%;
+      height: 36px;
+      border-radius: 9px;
+      font-size: 13px;
+    }
+
+    .btn-subtle {
+      background: #f8fafc;
+      border-color: var(--border);
+      color: var(--text-secondary);
+    }
+
+    .btn-subtle:hover:not(:disabled) {
+      background: var(--neutral-bg);
+      border-color: var(--border-strong);
+      color: var(--text);
+    }
+
+    /* Quota & auto-warmup info */
+    .quota-box {
+      border-radius: 10px;
+      padding: 11px 12px;
+      background: #f8fafc;
+      border: 1px solid #eef2f6;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      font-family: var(--font-sans);
+      font-size: 12px;
+      color: var(--text-secondary);
+    }
+
+    .quota-item {
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
+
+    .quota-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 4px 8px;
+    }
+
+    .quota-label {
+      font-size: 12px;
+      font-weight: 500;
+      color: var(--text);
+      white-space: nowrap;
+    }
+
+    .quota-right {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-variant-numeric: tabular-nums;
+      flex-shrink: 0;
+    }
+
+    .quota-reset {
+      font-size: 11.5px;
+      color: var(--text-muted);
+      white-space: nowrap;
+    }
+
+    .quota-chip {
+      display: inline-flex;
+      align-items: center;
+      padding: 1px 6px;
+      border-radius: 5px;
+      background: var(--primary-soft);
+      color: #1d4ed8;
+      font-size: 11px;
+      font-weight: 500;
+      line-height: 1.5;
+      white-space: nowrap;
+    }
+
+    .quota-chip.muted {
+      background: var(--neutral-bg);
+      color: var(--neutral-text);
+    }
+
+    .quota-pct {
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--text);
+      min-width: 34px;
+      text-align: right;
+      white-space: nowrap;
+    }
+
+    .quota-pct.warn {
+      color: var(--warning);
+    }
+
+    .quota-pct.danger {
+      color: var(--danger);
+    }
+
+    .quota-bar {
+      width: 100%;
+      height: 5px;
+      border-radius: 999px;
+      background: #e2e8f0;
+      overflow: hidden;
+    }
+
+    .quota-bar-fill {
+      height: 100%;
+      border-radius: 999px;
+      background: linear-gradient(90deg, #2563eb, #06b6d4);
+      transition: width 0.2s ease;
+    }
+
+    .quota-bar-fill.warn {
+      background: #f59e0b;
+    }
+
+    .quota-bar-fill.danger {
+      background: #ef4444;
+    }
+
+    .quota-footer {
+      padding-top: 7px;
+      border-top: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .quota-note {
+      font-size: 11.5px;
+      color: var(--text-muted);
+      word-break: break-word;
+    }
+
+    .quota-note.ok {
+      color: var(--success);
+    }
+
+    .quota-note.warn {
+      color: var(--warning);
+    }
+
+    .quota-note.danger {
+      color: var(--danger);
+    }
+
+    /* Inline result */
+    .result-box {
+      border-radius: var(--radius-md);
+      padding: 10px 12px;
+      font-size: 12.5px;
+      border: 1px solid var(--border);
+      background: var(--surface-subtle);
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
+
+    .result-box.ok {
+      background: var(--success-bg);
+      border-color: var(--success-border);
+      color: var(--success);
+    }
+
+    .result-box.fail {
+      background: var(--danger-bg);
+      border-color: var(--danger-border);
+      color: var(--danger);
+    }
+
+    .result-head {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      font-weight: 600;
+    }
+
+    .result-metrics {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      font-family: var(--font-sans);
+      font-variant-numeric: tabular-nums;
+      font-size: 11.5px;
+      font-weight: 500;
+      opacity: 0.9;
+    }
+
+    .result-preview {
+      color: var(--text-secondary);
+      font-size: 12px;
+      line-height: 1.45;
+      word-break: break-word;
+      display: -webkit-box;
+      -webkit-line-clamp: 3;
+      -webkit-box-orient: vertical;
+      overflow: hidden;
+    }
+
+    .result-box.fail .result-preview {
+      color: var(--danger);
+    }
+
+    /* Empty / loading state */
+    .state-card {
+      background: var(--surface);
+      border: 1px dashed var(--border-strong);
+      border-radius: var(--radius-lg);
+      padding: 44px 20px;
+      text-align: center;
+      color: var(--text-muted);
+    }
+
+    .state-title {
+      font-size: 15px;
+      font-weight: 600;
+      color: var(--text-secondary);
+      margin: 0 0 6px;
+    }
+
+    .state-desc {
+      margin: 0;
+      font-size: 13px;
+    }
+
+    /* Spinner */
+    .spinner {
+      width: 14px;
+      height: 14px;
+      border: 2px solid currentColor;
+      border-right-color: transparent;
+      border-radius: 50%;
+      display: inline-block;
+      animation: spin 0.7s linear infinite;
+      flex-shrink: 0;
+    }
+
+    @keyframes spin {
+      to {
+        transform: rotate(360deg);
+      }
+    }
+
+    @media (max-width: 640px) {
+      .page {
+        padding: 14px 12px 28px;
+      }
+
+      .topbar {
+        padding: 14px;
+      }
+
+      .toolbar {
+        width: 100%;
+      }
+
+      .field-group {
+        flex: 1 1 200px;
+      }
+
+      .model-select,
+      .model-input,
+      .prompt-input {
+        width: 100%;
+        min-width: 120px;
+        max-width: none;
+      }
+
+      .auth-grid {
+        grid-template-columns: 1fr;
+      }
+    }
+  </style>
+</head>
+<body>
+  <div class="page">
+    <header class="topbar">
+      <div class="topbar-main">
+        <div class="brand">
+          <div class="brand-icon" aria-hidden="true">
+            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="38" height="38">
+              <defs>
+                <linearGradient id="brand-bg" x1="0%" y1="0%" x2="100%" y2="100%">
+                  <stop offset="0%" stop-color="#2563EB"/>
+                  <stop offset="100%" stop-color="#06B6D4"/>
+                </linearGradient>
+                <linearGradient id="brand-bolt" x1="0%" y1="0%" x2="100%" y2="100%">
+                  <stop offset="0%" stop-color="#FFFFFF"/>
+                  <stop offset="100%" stop-color="#FEF08A"/>
+                </linearGradient>
+              </defs>
+              <rect width="64" height="64" rx="15" fill="url(#brand-bg)"/>
+              <circle cx="32" cy="32" r="22" fill="none" stroke="#FFFFFF" stroke-opacity="0.22" stroke-width="2.5" stroke-dasharray="96 36" stroke-linecap="round"/>
+              <path d="M35.5 14L20.5 34.5H31L28.5 50L43.5 29.5H33L35.5 14Z" fill="url(#brand-bolt)"/>
+            </svg>
+          </div>
+          <div>
+            <h1 class="brand-title">认证预热</h1>
+            <p class="brand-sub">按指定认证文件单次触发预热请求</p>
+          </div>
+        </div>
+
+        <div class="toolbar">
+          <label class="field-group" for="model-select">
+            <span class="field-label">模型</span>
+            <select id="model-select" class="model-select" aria-label="模型"></select>
+            <input
+              id="model-custom-input"
+              class="model-input"
+              type="text"
+              placeholder="输入自定义模型"
+              autocomplete="off"
+              spellcheck="false"
+              hidden
+            >
+          </label>
+
+          <label class="field-group" for="effort-select">
+            <span class="field-label">推理强度</span>
+            <select id="effort-select" class="effort-select" aria-label="推理强度">
+              <option value="low" selected>low</option>
+              <option value="medium">medium</option>
+              <option value="high">high</option>
+              <option value="auto">自动</option>
+            </select>
+          </label>
+
+          <label class="field-group" for="prompt-input">
+            <span class="field-label">提示词</span>
+            <input
+              id="prompt-input"
+              class="prompt-input"
+              type="text"
+              value="你好呀~"
+              placeholder="你好呀~"
+              autocomplete="off"
+            >
+          </label>
+
+          <label id="auto-warmup-toggle" class="auto-toggle" for="auto-warmup-checkbox" title="在 Codex 5h 额度刷新后自动发送一次预热请求">
+            <input id="auto-warmup-checkbox" type="checkbox">
+            <span class="switch-track" aria-hidden="true"></span>
+            <span>5h刷新后自动预热</span>
+          </label>
+
+          <button id="warmup-all-btn" class="btn btn-primary" type="button">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z"></path>
+            </svg>
+            <span>一键全部预热</span>
+          </button>
+
+          <button id="refresh-btn" class="btn" type="button">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <polyline points="23 4 23 10 17 10"></polyline>
+              <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"></path>
+            </svg>
+            <span>刷新列表</span>
+          </button>
+
+          <button id="key-toggle-btn" class="btn" type="button" aria-expanded="false" aria-controls="key-drawer">
+            <span id="key-dot" class="key-dot" aria-hidden="true"></span>
+            <span>管理密钥</span>
+          </button>
+        </div>
+      </div>
+
+      <div id="key-drawer" class="key-drawer">
+        <div class="key-drawer-inner">
+          <div id="key-drawer-hint" class="key-drawer-hint">用于调用管理接口（Authorization: Bearer），将保存在当前浏览器的本地存储中。</div>
+          <div class="key-input-wrap">
+            <input
+              id="key-input"
+              class="key-input"
+              type="password"
+              placeholder="输入 CPA Management Key"
+              autocomplete="off"
+              spellcheck="false"
+            >
+            <button id="key-eye-btn" class="key-eye-btn" type="button" title="显示或隐藏密钥" aria-label="显示或隐藏密钥">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path>
+                <circle cx="12" cy="12" r="3"></circle>
+              </svg>
+            </button>
+          </div>
+          <button id="key-save-btn" class="btn btn-primary" type="button">保存并刷新</button>
+          <button id="key-clear-btn" class="btn btn-ghost" type="button">清除</button>
+        </div>
+      </div>
+    </header>
+
+    <div id="error-banner" class="banner" role="alert">
+      <span id="error-banner-text"></span>
+    </div>
+
+    <div class="status-strip">
+      <div id="status-counts" class="status-counts">正在加载认证列表...</div>
+      <div id="last-updated"></div>
+    </div>
+
+    <main id="auth-container"></main>
+  </div>
+
+  <script>
+    (() => {
+      'use strict';
+
+      const API_AUTHS = '/v0/management/plugins/cpa-auth-warmup/auths';
+      const API_TRIGGER = '/v0/management/plugins/cpa-auth-warmup/trigger';
+      const API_AUTO_WARMUP = '/v0/management/plugins/cpa-auth-warmup/auto-warmup';
+
+      const STORAGE_MODEL_KEY = 'cpa_auth_warmup_model';
+      const STORAGE_EFFORT_KEY = 'cpa_auth_warmup_reasoning_effort';
+      const STORAGE_PROMPT_KEY = 'cpa_auth_warmup_prompt';
+      const STORAGE_MGMT_KEY = 'cpa_auth_warmup_management_key';
+      const CUSTOM_MODEL_VALUE = '__custom__';
+      const VALID_EFFORTS = new Set(['low', 'medium', 'high', 'auto']);
+
+      const COMMON_CPA_KEY_NAMES = [
+        STORAGE_MGMT_KEY,
+        'managementKey',
+        'management_key',
+        'cpa_management_key',
+        'cpa-management-key',
+        'cliproxyapi_management_key',
+        'cliproxy_management_key',
+        'apiKey',
+        'api_key',
+        'auth_token',
+        'token'
+      ];
+
+      const COMMON_CPA_JSON_KEYS = [
+        'cpa-auth',
+        'cpa_auth',
+        'auth-storage',
+        'management-auth',
+        'cliproxy-auth',
+        'cliproxyapi-auth',
+        'cpa-settings'
+      ];
+
+      const state = {
+        defaultModel: 'gpt-6-luna',
+        selectedModel: 'gpt-6-luna',
+        defaultReasoningEffort: 'low',
+        prompt: '你好呀~',
+        auths: [],
+        autoWarmup: {
+          enabled: false,
+          model: 'gpt-6-luna',
+          reasoning_effort: 'low',
+          prompt: '你好呀~',
+          delay_seconds: 15,
+          last_scan_at: ''
+        },
+        autoWarmupUpdating: false,
+        autoRefreshTimer: null,
+        loadingList: false,
+        batchRunning: false,
+        batchCompleted: 0,
+        batchTotal: 0,
+        inFlight: new Set(),
+        results: new Map()
+      };
+
+      const el = {
+        modelSelect: document.getElementById('model-select'),
+        modelCustomInput: document.getElementById('model-custom-input'),
+        effortSelect: document.getElementById('effort-select'),
+        promptInput: document.getElementById('prompt-input'),
+        autoWarmupToggle: document.getElementById('auto-warmup-toggle'),
+        autoWarmupCheckbox: document.getElementById('auto-warmup-checkbox'),
+        warmupAllBtn: document.getElementById('warmup-all-btn'),
+        refreshBtn: document.getElementById('refresh-btn'),
+        keyToggleBtn: document.getElementById('key-toggle-btn'),
+        keyDot: document.getElementById('key-dot'),
+        keyDrawer: document.getElementById('key-drawer'),
+        keyDrawerHint: document.getElementById('key-drawer-hint'),
+        keyInput: document.getElementById('key-input'),
+        keyEyeBtn: document.getElementById('key-eye-btn'),
+        keySaveBtn: document.getElementById('key-save-btn'),
+        keyClearBtn: document.getElementById('key-clear-btn'),
+        errorBanner: document.getElementById('error-banner'),
+        errorBannerText: document.getElementById('error-banner-text'),
+        statusCounts: document.getElementById('status-counts'),
+        lastUpdated: document.getElementById('last-updated'),
+        authContainer: document.getElementById('auth-container')
+      };
+
+      function safeStorageGet(storage, key) {
+        try {
+          return storage.getItem(key);
+        } catch {
+          return null;
+        }
+      }
+
+      function safeStorageSet(storage, key, value) {
+        try {
+          storage.setItem(key, value);
+        } catch {
+          // Ignore storage quota or privacy-mode errors.
+        }
+      }
+
+      function safeStorageRemove(storage, key) {
+        try {
+          storage.removeItem(key);
+        } catch {
+          // Ignore storage errors.
+        }
+      }
+
+      function extractKeyFromObject(obj) {
+        if (!obj || typeof obj !== 'object') return '';
+        const directFields = ['managementKey', 'management_key', 'apiKey', 'api_key', 'token', 'key'];
+        for (const field of directFields) {
+          if (typeof obj[field] === 'string' && obj[field].trim()) {
+            return obj[field].trim();
+          }
+        }
+        if (obj.state && typeof obj.state === 'object') {
+          return extractKeyFromObject(obj.state);
+        }
+        return '';
+      }
+
+      function discoverManagementKey() {
+        const storages = [window.localStorage, window.sessionStorage];
+
+        for (const keyName of COMMON_CPA_KEY_NAMES) {
+          for (const storage of storages) {
+            const raw = safeStorageGet(storage, keyName);
+            if (!raw || !raw.trim()) continue;
+            const trimmed = raw.trim();
+            if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
+              try {
+                const extracted = extractKeyFromObject(JSON.parse(trimmed));
+                if (extracted) return extracted;
+              } catch {
+                // Fall through if not valid JSON.
+              }
+            }
+            const unquoted = trimmed.replace(/^"(.*)"$/, '$1').trim();
+            if (unquoted) return unquoted;
+          }
+        }
+
+        for (const keyName of COMMON_CPA_JSON_KEYS) {
+          for (const storage of storages) {
+            const raw = safeStorageGet(storage, keyName);
+            if (!raw) continue;
+            try {
+              const extracted = extractKeyFromObject(JSON.parse(raw));
+              if (extracted) return extracted;
+            } catch {
+              // Ignore non-JSON values.
+            }
+          }
+        }
+
+        return '';
+      }
+
+      function getManagementKey() {
+        const inputVal = el.keyInput.value.trim();
+        if (inputVal) return inputVal;
+        return discoverManagementKey();
+      }
+
+      function updateKeyIndicator() {
+        const hasKey = Boolean(getManagementKey());
+        el.keyDot.classList.toggle('configured', hasKey);
+      }
+
+      function setKeyDrawerOpen(open, hintText, isError) {
+        el.keyDrawer.classList.toggle('open', open);
+        el.keyToggleBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
+        if (hintText) {
+          el.keyDrawerHint.textContent = hintText;
+          el.keyDrawerHint.classList.toggle('error', Boolean(isError));
+        } else {
+          el.keyDrawerHint.textContent = '用于调用管理接口（Authorization: Bearer），将保存在当前浏览器的本地存储中。';
+          el.keyDrawerHint.classList.remove('error');
+        }
+        if (open) {
+          el.keyInput.focus();
+        }
+      }
+
+      function showBanner(message, type) {
+        if (!message) {
+          el.errorBanner.classList.remove('show', 'info');
+          el.errorBannerText.textContent = '';
+          return;
+        }
+        el.errorBannerText.textContent = message;
+        el.errorBanner.classList.toggle('info', type === 'info');
+        el.errorBanner.classList.add('show');
+      }
+
+      function buildAuthHeaders(extraHeaders) {
+        const headers = Object.assign({}, extraHeaders || {});
+        const key = getManagementKey();
+        if (key) {
+          headers['Authorization'] = 'Bearer ' + key;
+        }
+        return headers;
+      }
+
+      function getSelectedModel() {
+        if (el.modelSelect.value === CUSTOM_MODEL_VALUE) {
+          const custom = el.modelCustomInput.value.trim();
+          return custom || state.defaultModel || 'gpt-6-luna';
+        }
+        const selected = el.modelSelect.value.trim();
+        return selected || state.selectedModel || state.defaultModel || 'gpt-6-luna';
+      }
+
+      function normalizeEffort(val) {
+        if (typeof val !== 'string') return '';
+        const lower = val.trim().toLowerCase();
+        if (lower === 'default') return 'auto';
+        return VALID_EFFORTS.has(lower) ? lower : '';
+      }
+
+      function getSelectedReasoningEffort() {
+        return normalizeEffort(el.effortSelect.value) || state.defaultReasoningEffort || 'low';
+      }
+
+      function getSelectedPrompt() {
+        const val = el.promptInput.value.trim();
+        return val || state.prompt || '你好呀~';
+      }
+
+      function initModelInput() {
+        const savedModel = safeStorageGet(window.localStorage, STORAGE_MODEL_KEY);
+        if (savedModel && savedModel.trim()) {
+          state.selectedModel = savedModel.trim();
+        } else {
+          state.selectedModel = state.defaultModel;
+        }
+      }
+
+      function initEffortSelect() {
+        const savedEffort = normalizeEffort(safeStorageGet(window.localStorage, STORAGE_EFFORT_KEY));
+        el.effortSelect.value = savedEffort || state.defaultReasoningEffort || 'low';
+      }
+
+      function initPromptInput() {
+        const savedPrompt = safeStorageGet(window.localStorage, STORAGE_PROMPT_KEY);
+        if (savedPrompt && savedPrompt.trim()) {
+          el.promptInput.value = savedPrompt.trim();
+        } else {
+          el.promptInput.value = state.prompt;
+        }
+      }
+
+      function getEligibleAuths() {
+        return state.auths.filter((a) => {
+          const idx = String(a && a.auth_index ? a.auth_index : '').trim();
+          return Boolean(idx) && !Boolean(a.disabled) && !Boolean(a.unavailable);
+        });
+      }
+
+      function updateWarmupAllButton() {
+        el.warmupAllBtn.textContent = '';
+        if (state.batchRunning) {
+          el.warmupAllBtn.disabled = true;
+          const spinner = document.createElement('span');
+          spinner.className = 'spinner';
+          spinner.setAttribute('aria-hidden', 'true');
+          el.warmupAllBtn.appendChild(spinner);
+          const label = document.createElement('span');
+          label.textContent = '预热中 (' + state.batchCompleted + '/' + state.batchTotal + ')...';
+          el.warmupAllBtn.appendChild(label);
+          return;
+        }
+
+        el.warmupAllBtn.disabled = state.loadingList || state.auths.length === 0;
+        const svgNS = 'http://www.w3.org/2000/svg';
+        const svg = document.createElementNS(svgNS, 'svg');
+        svg.setAttribute('width', '14');
+        svg.setAttribute('height', '14');
+        svg.setAttribute('viewBox', '0 0 24 24');
+        svg.setAttribute('fill', 'none');
+        svg.setAttribute('stroke', 'currentColor');
+        svg.setAttribute('stroke-width', '2');
+        svg.setAttribute('stroke-linecap', 'round');
+        svg.setAttribute('stroke-linejoin', 'round');
+        svg.setAttribute('aria-hidden', 'true');
+        const path = document.createElementNS(svgNS, 'path');
+        path.setAttribute('d', 'M13 2L3 14h9l-1 8 10-12h-9l1-8z');
+        svg.appendChild(path);
+        el.warmupAllBtn.appendChild(svg);
+
+        const label = document.createElement('span');
+        label.textContent = '一键全部预热';
+        el.warmupAllBtn.appendChild(label);
+      }
+
+      function updateModelDatalist() {
+        const modelSet = new Set();
+        if (state.defaultModel) {
+          modelSet.add(state.defaultModel);
+        }
+        modelSet.add('gpt-6-luna');
+
+        for (const auth of state.auths) {
+          if (Array.isArray(auth.models)) {
+            for (const m of auth.models) {
+              if (typeof m === 'string' && m.trim()) {
+                modelSet.add(m.trim());
+              }
+            }
+          }
+        }
+
+        const sorted = Array.from(modelSet).sort((a, b) => {
+          if (a === state.defaultModel) return -1;
+          if (b === state.defaultModel) return 1;
+          if (a === 'gpt-6-luna') return -1;
+          if (b === 'gpt-6-luna') return 1;
+          return a.localeCompare(b);
+        });
+
+        el.modelSelect.textContent = '';
+        for (const model of sorted) {
+          const opt = document.createElement('option');
+          opt.value = model;
+          opt.textContent = model;
+          el.modelSelect.appendChild(opt);
+        }
+
+        const customOpt = document.createElement('option');
+        customOpt.value = CUSTOM_MODEL_VALUE;
+        customOpt.textContent = '自定义模型...';
+        el.modelSelect.appendChild(customOpt);
+
+        const current = (state.selectedModel && state.selectedModel.trim()) || state.defaultModel || 'gpt-6-luna';
+        if (modelSet.has(current)) {
+          el.modelSelect.value = current;
+          el.modelCustomInput.hidden = true;
+        } else {
+          el.modelSelect.value = CUSTOM_MODEL_VALUE;
+          el.modelCustomInput.value = current;
+          el.modelCustomInput.hidden = false;
+        }
+      }
+
+      function formatTime(date) {
+        const pad = (n) => String(n).padStart(2, '0');
+        return pad(date.getHours()) + ':' + pad(date.getMinutes()) + ':' + pad(date.getSeconds());
+      }
+
+      function formatMonthDayTime(isoStr, includeSeconds) {
+        if (!isoStr || typeof isoStr !== 'string') return '';
+        const d = new Date(isoStr);
+        if (Number.isNaN(d.getTime())) return isoStr;
+        const pad = (n) => String(n).padStart(2, '0');
+        const datePart = pad(d.getMonth() + 1) + '-' + pad(d.getDate());
+        const timePart = pad(d.getHours()) + ':' + pad(d.getMinutes()) +
+          (includeSeconds ? ':' + pad(d.getSeconds()) : '');
+        return datePart + ' ' + timePart;
+      }
+
+      function formatRemaining(isoStr) {
+        if (!isoStr || typeof isoStr !== 'string') return '';
+        const d = new Date(isoStr);
+        if (Number.isNaN(d.getTime())) return '';
+        const diffMs = d.getTime() - Date.now();
+        if (diffMs <= 0) return '已到期';
+        const totalMins = Math.floor(diffMs / 60000);
+        const days = Math.floor(totalMins / 1440);
+        const hours = Math.floor((totalMins % 1440) / 60);
+        const mins = totalMins % 60;
+        if (days > 0) return days + 'd' + hours + 'h';
+        if (hours > 0) return hours + 'h' + mins + 'm';
+        return Math.max(1, mins) + 'm';
+      }
+
+      function buildQuotaMetricRow(title, usedPct, resetIso, inactiveLabel, forceDanger) {
+        const item = document.createElement('div');
+        item.className = 'quota-item';
+
+        const row = document.createElement('div');
+        row.className = 'quota-row';
+
+        const pctNum = typeof usedPct === 'number' && Number.isFinite(usedPct)
+          ? Math.max(0, Math.min(100, Math.round(usedPct)))
+          : 0;
+        const tone = (forceDanger || pctNum >= 100) ? 'danger' : (pctNum >= 80 ? 'warn' : '');
+
+        const labelEl = document.createElement('span');
+        labelEl.className = 'quota-label';
+        labelEl.textContent = title;
+        row.appendChild(labelEl);
+
+        const rightEl = document.createElement('span');
+        rightEl.className = 'quota-right';
+
+        if (inactiveLabel) {
+          const chipEl = document.createElement('span');
+          chipEl.className = 'quota-chip muted';
+          chipEl.textContent = inactiveLabel;
+          rightEl.appendChild(chipEl);
+        } else if (resetIso) {
+          const formatted = formatMonthDayTime(resetIso, false);
+          const resetEl = document.createElement('span');
+          resetEl.className = 'quota-reset';
+          resetEl.textContent = formatted;
+          resetEl.title = String(resetIso);
+          rightEl.appendChild(resetEl);
+
+          const remaining = formatRemaining(resetIso);
+          if (remaining) {
+            const chipEl = document.createElement('span');
+            chipEl.className = 'quota-chip' + (remaining === '已到期' ? ' muted' : '');
+            chipEl.textContent = remaining;
+            chipEl.title = '距离刷新：' + remaining;
+            rightEl.appendChild(chipEl);
+          }
+        } else {
+          const resetEl = document.createElement('span');
+          resetEl.className = 'quota-reset';
+          resetEl.textContent = '-';
+          rightEl.appendChild(resetEl);
+        }
+
+        const pctEl = document.createElement('span');
+        pctEl.className = 'quota-pct' + (tone ? ' ' + tone : '');
+        pctEl.textContent = pctNum + '%';
+        rightEl.appendChild(pctEl);
+
+        row.appendChild(rightEl);
+        item.appendChild(row);
+
+        const bar = document.createElement('div');
+        bar.className = 'quota-bar';
+        const fill = document.createElement('div');
+        fill.className = 'quota-bar-fill' + (tone ? ' ' + tone : '');
+        fill.style.width = pctNum + '%';
+        bar.appendChild(fill);
+        item.appendChild(bar);
+
+        return item;
+      }
+
+      function updateAutoWarmupToggle() {
+        const enabled = Boolean(state.autoWarmup && state.autoWarmup.enabled);
+        el.autoWarmupCheckbox.checked = enabled;
+        el.autoWarmupCheckbox.disabled = state.autoWarmupUpdating;
+        el.autoWarmupToggle.classList.toggle('is-on', enabled);
+        el.autoWarmupToggle.classList.toggle('is-busy', state.autoWarmupUpdating);
+      }
+
+      function renderQuotaBox(quota) {
+        const box = document.createElement('div');
+        box.className = 'quota-box';
+
+        const primaryInactive = quota.window_active
+          ? ''
+          : (quota.check_error ? '状态未知' : '待激活');
+        const primaryDanger =
+          typeof quota.primary_used_percent === 'number' && quota.primary_used_percent >= 100;
+        box.appendChild(
+          buildQuotaMetricRow(
+            '5h 限额',
+            quota.primary_used_percent,
+            quota.primary_reset_at,
+            primaryInactive,
+            primaryDanger
+          )
+        );
+
+        if (typeof quota.secondary_used_percent === 'number' || quota.secondary_reset_at) {
+          const weeklyDanger =
+            typeof quota.secondary_used_percent === 'number' && quota.secondary_used_percent >= 100;
+          box.appendChild(
+            buildQuotaMetricRow(
+              '周限额',
+              quota.secondary_used_percent,
+              quota.secondary_reset_at,
+              '',
+              weeklyDanger
+            )
+          );
+        }
+
+        const footerNodes = [];
+
+        if (state.autoWarmup && state.autoWarmup.enabled && quota.next_auto_warmup_at) {
+          const nextEl = document.createElement('div');
+          nextEl.className = 'quota-note';
+          nextEl.textContent = '下次自动预热：' + formatMonthDayTime(quota.next_auto_warmup_at, true);
+          nextEl.title = String(quota.next_auto_warmup_at);
+          footerNodes.push(nextEl);
+        }
+
+        if (quota.last_auto_warmup_at) {
+          const lastEl = document.createElement('div');
+          const lastTime = formatMonthDayTime(quota.last_auto_warmup_at, true);
+          if (quota.last_auto_warmup_ok) {
+            lastEl.className = 'quota-note ok';
+            lastEl.textContent = '上次自动预热：' + lastTime + ' · 成功';
+          } else {
+            lastEl.className = 'quota-note danger';
+            const errSuffix = quota.last_auto_warmup_error ? '（' + quota.last_auto_warmup_error + '）' : '';
+            lastEl.textContent = '上次自动预热：' + lastTime + ' · 失败' + errSuffix;
+          }
+          lastEl.title = String(quota.last_auto_warmup_at);
+          footerNodes.push(lastEl);
+        }
+
+        if (quota.check_error) {
+          const errEl = document.createElement('div');
+          errEl.className = 'quota-note warn';
+          errEl.textContent = '额度检查异常：' + String(quota.check_error);
+          errEl.title = String(quota.check_error);
+          footerNodes.push(errEl);
+        }
+
+        if (footerNodes.length > 0) {
+          const footer = document.createElement('div');
+          footer.className = 'quota-footer';
+          for (const node of footerNodes) {
+            footer.appendChild(node);
+          }
+          box.appendChild(footer);
+        }
+
+        return box;
+      }
+
+      function updateStatusStrip() {
+        if (state.loadingList && state.auths.length === 0) {
+          el.statusCounts.textContent = '正在加载认证列表...';
+          return;
+        }
+        const total = state.auths.length;
+        const disabledCount = state.auths.filter((a) => Boolean(a.disabled)).length;
+        const unavailableCount = state.auths.filter((a) => !Boolean(a.disabled) && Boolean(a.unavailable)).length;
+        const enabledCount = total - disabledCount;
+        let summary = '共 ' + total + ' 个认证文件 · 已启用 ' + enabledCount + ' · 已禁用 ' + disabledCount;
+        if (unavailableCount > 0) {
+          summary += ' · 冷却/不可用 ' + unavailableCount;
+        }
+        el.statusCounts.textContent = summary;
+      }
+
+      function renderResultBox(result) {
+        const box = document.createElement('div');
+        box.className = 'result-box ' + (result.ok ? 'ok' : 'fail');
+
+        const head = document.createElement('div');
+        head.className = 'result-head';
+
+        const statusLabel = document.createElement('span');
+        statusLabel.textContent = result.ok ? '预热成功' : '预热失败';
+        head.appendChild(statusLabel);
+
+        const metrics = document.createElement('span');
+        metrics.className = 'result-metrics';
+        const parts = [];
+        if (typeof result.status_code === 'number' && result.status_code > 0) {
+          parts.push('HTTP ' + result.status_code);
+        }
+        if (typeof result.duration_ms === 'number' && result.duration_ms >= 0) {
+          parts.push(result.duration_ms + ' ms');
+        }
+        if (result.model) {
+          parts.push(result.model);
+        }
+        metrics.textContent = parts.join(' · ');
+        head.appendChild(metrics);
+        box.appendChild(head);
+
+        const detailText = result.ok
+          ? (result.reply_preview ? '回复预览：' + result.reply_preview : '请求已完成（无文本预览）')
+          : (result.error || '请求失败');
+
+        const preview = document.createElement('div');
+        preview.className = 'result-preview';
+        preview.textContent = detailText;
+        preview.title = detailText;
+        box.appendChild(preview);
+
+        return box;
+      }
+
+      function renderAuthCard(auth) {
+        const authIndex = String(auth.auth_index || '');
+        const isDisabled = Boolean(auth.disabled);
+        const isUnavailable = Boolean(auth.unavailable);
+        const rawStatus = auth.status ? String(auth.status).trim() : '';
+        const isCooldown = !isDisabled && (isUnavailable || rawStatus.toLowerCase() === 'error');
+        const isInFlight = state.inFlight.has(authIndex);
+        const result = state.results.get(authIndex);
+
+        const card = document.createElement('article');
+        card.className = 'auth-card' + (isDisabled ? ' is-disabled' : '');
+
+        // Header (strictly 2 compact lines + single concise status pill)
+        const header = document.createElement('div');
+        header.className = 'card-header';
+
+        const headTop = document.createElement('div');
+        headTop.className = 'card-head-top';
+
+        const emailText = auth.email ? String(auth.email).trim() : '';
+        const nameText = auth.name ? String(auth.name).trim() : '';
+        const primaryTitle = emailText || nameText || authIndex || '未命名认证';
+
+        const nameEl = document.createElement('div');
+        nameEl.className = 'card-name';
+        nameEl.textContent = primaryTitle;
+        nameEl.title = primaryTitle;
+        headTop.appendChild(nameEl);
+
+        const statusPill = document.createElement('span');
+        if (isDisabled) {
+          statusPill.className = 'pill pill-disabled';
+          statusPill.textContent = '已禁用';
+        } else if (isCooldown) {
+          statusPill.className = 'pill pill-status-warn';
+          statusPill.textContent = '冷却中';
+          const tipParts = [];
+          if (auth.next_retry_after) {
+            tipParts.push('预计恢复: ' + String(auth.next_retry_after));
+          }
+          if (auth.status_message) {
+            tipParts.push(String(auth.status_message));
+          }
+          if (tipParts.length > 0) {
+            statusPill.title = tipParts.join('\n');
+          }
+        } else {
+          statusPill.className = 'pill pill-enabled';
+          statusPill.textContent = '正常';
+        }
+        headTop.appendChild(statusPill);
+        header.appendChild(headTop);
+
+        const subEl = document.createElement('div');
+        subEl.className = 'card-sub';
+        if (emailText && nameText && nameText !== emailText) {
+          subEl.textContent = nameText;
+          subEl.title = nameText;
+        } else {
+          subEl.textContent = '\u00A0';
+        }
+        header.appendChild(subEl);
+
+        card.appendChild(header);
+
+        // Meta row
+        const meta = document.createElement('div');
+        meta.className = 'card-meta';
+
+        const indexEl = document.createElement('span');
+        indexEl.className = 'auth-index';
+        indexEl.textContent = 'index: ' + (authIndex || '-');
+        indexEl.title = authIndex;
+        meta.appendChild(indexEl);
+
+        if (Array.isArray(auth.models) && auth.models.length > 0) {
+          const modelsHint = document.createElement('span');
+          modelsHint.className = 'models-hint';
+          modelsHint.textContent = auth.models.length + ' 个模型';
+          modelsHint.title = auth.models.join(', ');
+          meta.appendChild(modelsHint);
+        }
+
+        card.appendChild(meta);
+
+        // Quota & auto-warmup info
+        if (auth.quota && typeof auth.quota === 'object') {
+          card.appendChild(renderQuotaBox(auth.quota));
+        }
+
+        // Action button
+        const actions = document.createElement('div');
+        actions.className = 'card-actions';
+
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'btn ' + ((isDisabled || isCooldown) ? 'btn-subtle' : 'btn-primary') + ' trigger-btn';
+        btn.disabled = isInFlight || !authIndex;
+
+        if (isInFlight) {
+          const spinner = document.createElement('span');
+          spinner.className = 'spinner';
+          spinner.setAttribute('aria-hidden', 'true');
+          btn.appendChild(spinner);
+          const text = document.createElement('span');
+          text.textContent = '正在发送预热请求...';
+          btn.appendChild(text);
+        } else {
+          btn.textContent = '发送预热请求';
+        }
+
+        btn.addEventListener('click', () => {
+          triggerWarmup(authIndex);
+        });
+
+        actions.appendChild(btn);
+        card.appendChild(actions);
+
+        // Inline result
+        if (result) {
+          card.appendChild(renderResultBox(result));
+        }
+
+        return card;
+      }
+
+      function renderAuthList() {
+        updateStatusStrip();
+        updateWarmupAllButton();
+        el.authContainer.textContent = '';
+
+        if (state.loadingList && state.auths.length === 0) {
+          const card = document.createElement('div');
+          card.className = 'state-card';
+          const title = document.createElement('p');
+          title.className = 'state-title';
+          title.textContent = '正在获取认证列表...';
+          card.appendChild(title);
+          el.authContainer.appendChild(card);
+          return;
+        }
+
+        if (state.auths.length === 0) {
+          const card = document.createElement('div');
+          card.className = 'state-card';
+          const title = document.createElement('p');
+          title.className = 'state-title';
+          title.textContent = '暂无认证文件';
+          const desc = document.createElement('p');
+          desc.className = 'state-desc';
+          desc.textContent = '请确认 CPA 已加载认证文件，或检查管理密钥后点击「刷新列表」。';
+          card.appendChild(title);
+          card.appendChild(desc);
+          el.authContainer.appendChild(card);
+          return;
+        }
+
+        const grid = document.createElement('div');
+        grid.className = 'auth-grid';
+        for (const auth of state.auths) {
+          grid.appendChild(renderAuthCard(auth));
+        }
+        el.authContainer.appendChild(grid);
+      }
+
+      async function parseJsonSafely(resp) {
+        const text = await resp.text();
+        if (!text) return null;
+        try {
+          return JSON.parse(text);
+        } catch {
+          return { _rawText: text };
+        }
+      }
+
+      async function loadAuths() {
+        state.loadingList = true;
+        el.refreshBtn.disabled = true;
+        showBanner('');
+        renderAuthList();
+
+        try {
+          const resp = await fetch(API_AUTHS, {
+            method: 'GET',
+            headers: buildAuthHeaders({ Accept: 'application/json' })
+          });
+
+          const data = await parseJsonSafely(resp);
+
+          if (resp.status === 401 || resp.status === 403) {
+            state.auths = [];
+            setKeyDrawerOpen(true, '管理接口鉴权失败（HTTP ' + resp.status + '），请输入有效的 Management Key 后重试。', true);
+            showBanner('鉴权失败（HTTP ' + resp.status + '）：请配置有效的管理密钥。');
+            return;
+          }
+
+          if (!resp.ok) {
+            const errMsg = (data && (data.error || data.message || data._rawText)) || ('HTTP ' + resp.status);
+            showBanner('加载认证列表失败：' + errMsg);
+            return;
+          }
+
+          if (data && typeof data.default_model === 'string' && data.default_model.trim()) {
+            state.defaultModel = data.default_model.trim();
+            const savedModel = safeStorageGet(window.localStorage, STORAGE_MODEL_KEY);
+            if (!savedModel || !savedModel.trim()) {
+              state.selectedModel = state.defaultModel;
+            }
+          }
+
+          if (data && typeof data.default_reasoning_effort === 'string') {
+            const normalized = normalizeEffort(data.default_reasoning_effort);
+            if (normalized) {
+              state.defaultReasoningEffort = normalized;
+              const savedEffort = normalizeEffort(safeStorageGet(window.localStorage, STORAGE_EFFORT_KEY));
+              if (!savedEffort) {
+                el.effortSelect.value = state.defaultReasoningEffort;
+              }
+            }
+          }
+
+          const serverPrompt =
+            (data && data.auto_warmup && typeof data.auto_warmup.prompt === 'string' && data.auto_warmup.prompt.trim()) ||
+            (data && typeof data.prompt === 'string' && data.prompt.trim()) ||
+            '';
+          if (serverPrompt) {
+            state.prompt = serverPrompt;
+            const savedPrompt = safeStorageGet(window.localStorage, STORAGE_PROMPT_KEY);
+            if (!savedPrompt || !savedPrompt.trim()) {
+              el.promptInput.value = state.prompt;
+            }
+          }
+
+          if (data && data.auto_warmup && typeof data.auto_warmup === 'object') {
+            state.autoWarmup = Object.assign({}, state.autoWarmup, data.auto_warmup);
+            updateAutoWarmupToggle();
+          }
+
+          state.auths = (data && Array.isArray(data.auths)) ? data.auths : [];
+          updateModelDatalist();
+          el.lastUpdated.textContent = '上次刷新：' + formatTime(new Date());
+        } catch (err) {
+          showBanner('网络请求异常：' + (err && err.message ? err.message : String(err)));
+        } finally {
+          state.loadingList = false;
+          el.refreshBtn.disabled = false;
+          renderAuthList();
+        }
+      }
+
+      async function triggerWarmup(authIndex) {
+        if (!authIndex || state.inFlight.has(authIndex)) return;
+
+        const model = getSelectedModel();
+        const reasoningEffort = getSelectedReasoningEffort();
+        const prompt = getSelectedPrompt();
+        state.selectedModel = model;
+        safeStorageSet(window.localStorage, STORAGE_MODEL_KEY, model);
+        safeStorageSet(window.localStorage, STORAGE_EFFORT_KEY, reasoningEffort);
+        safeStorageSet(window.localStorage, STORAGE_PROMPT_KEY, prompt);
+        el.promptInput.value = prompt;
+
+        state.inFlight.add(authIndex);
+        renderAuthList();
+
+        try {
+          const resp = await fetch(API_TRIGGER, {
+            method: 'POST',
+            headers: buildAuthHeaders({
+              'Content-Type': 'application/json',
+              Accept: 'application/json'
+            }),
+            body: JSON.stringify({
+              auth_index: authIndex,
+              model: model,
+              reasoning_effort: reasoningEffort,
+              prompt: prompt
+            })
+          });
+
+          const data = await parseJsonSafely(resp);
+
+          if (resp.status === 401 || resp.status === 403) {
+            setKeyDrawerOpen(true, '管理接口鉴权失败（HTTP ' + resp.status + '），请更新 Management Key 后重试。', true);
+            state.results.set(authIndex, {
+              ok: false,
+              status_code: resp.status,
+              duration_ms: 0,
+              model: model,
+              auth_index: authIndex,
+              reply_preview: '',
+              error: '管理密钥无效或未配置'
+            });
+            return;
+          }
+
+          if (data && typeof data.ok === 'boolean') {
+            state.results.set(authIndex, {
+              ok: data.ok,
+              status_code: typeof data.status_code === 'number' ? data.status_code : resp.status,
+              duration_ms: typeof data.duration_ms === 'number' ? data.duration_ms : 0,
+              model: data.model || model,
+              auth_index: data.auth_index || authIndex,
+              reply_preview: data.reply_preview || '',
+              error: data.error || (data.ok ? '' : '请求失败')
+            });
+          } else {
+            const fallbackErr = (data && (data.error || data.message || data._rawText)) || ('HTTP ' + resp.status);
+            state.results.set(authIndex, {
+              ok: false,
+              status_code: resp.status,
+              duration_ms: 0,
+              model: model,
+              auth_index: authIndex,
+              reply_preview: '',
+              error: fallbackErr
+            });
+          }
+        } catch (err) {
+          state.results.set(authIndex, {
+            ok: false,
+            status_code: 0,
+            duration_ms: 0,
+            model: model,
+            auth_index: authIndex,
+            reply_preview: '',
+            error: '网络异常：' + (err && err.message ? err.message : String(err))
+          });
+        } finally {
+          state.inFlight.delete(authIndex);
+          renderAuthList();
+        }
+      }
+
+      async function triggerWarmupAll() {
+        if (state.batchRunning || state.loadingList) return;
+
+        const eligible = getEligibleAuths()
+          .map((a) => String(a.auth_index || '').trim())
+          .filter((idx) => idx && !state.inFlight.has(idx));
+
+        if (eligible.length === 0) {
+          showBanner('当前没有可预热的可用认证文件（已跳过已禁用或冷却中的账号）。', 'info');
+          return;
+        }
+
+        showBanner('');
+        state.batchRunning = true;
+        state.batchCompleted = 0;
+        state.batchTotal = eligible.length;
+        updateWarmupAllButton();
+
+        try {
+          await Promise.allSettled(
+            eligible.map((authIndex) =>
+              triggerWarmup(authIndex).finally(() => {
+                state.batchCompleted += 1;
+                updateWarmupAllButton();
+              })
+            )
+          );
+        } finally {
+          state.batchRunning = false;
+          updateWarmupAllButton();
+        }
+      }
+
+      async function updateAutoWarmup(enabled, scanNow) {
+        if (state.autoWarmupUpdating) return;
+        state.autoWarmupUpdating = true;
+        updateAutoWarmupToggle();
+
+        const model = getSelectedModel();
+        const reasoningEffort = getSelectedReasoningEffort();
+        const prompt = getSelectedPrompt();
+
+        try {
+          const resp = await fetch(API_AUTO_WARMUP, {
+            method: 'POST',
+            headers: buildAuthHeaders({
+              'Content-Type': 'application/json',
+              Accept: 'application/json'
+            }),
+            body: JSON.stringify({
+              enabled: Boolean(enabled),
+              model: model,
+              reasoning_effort: reasoningEffort,
+              prompt: prompt,
+              scan_now: Boolean(scanNow)
+            })
+          });
+
+          const data = await parseJsonSafely(resp);
+
+          if (resp.status === 401 || resp.status === 403) {
+            setKeyDrawerOpen(true, '管理接口鉴权失败（HTTP ' + resp.status + '），请更新 Management Key 后重试。', true);
+            showBanner('鉴权失败（HTTP ' + resp.status + '）：无法更新自动预热设置。');
+            return;
+          }
+
+          if (!resp.ok || (data && data.ok === false)) {
+            const errMsg = (data && (data.error || data.message || data._rawText)) || ('HTTP ' + resp.status);
+            showBanner('更新自动预热设置失败：' + errMsg);
+            return;
+          }
+
+          if (data && data.auto_warmup && typeof data.auto_warmup === 'object') {
+            state.autoWarmup = Object.assign({}, state.autoWarmup, data.auto_warmup);
+          } else {
+            state.autoWarmup.enabled = Boolean(enabled);
+            state.autoWarmup.model = model;
+            state.autoWarmup.reasoning_effort = reasoningEffort;
+            state.autoWarmup.prompt = prompt;
+          }
+
+          showBanner('');
+          renderAuthList();
+
+          if (state.autoRefreshTimer) {
+            clearTimeout(state.autoRefreshTimer);
+            state.autoRefreshTimer = null;
+          }
+          if (scanNow) {
+            state.autoRefreshTimer = setTimeout(() => {
+              state.autoRefreshTimer = null;
+              loadAuths();
+            }, 1500);
+          }
+        } catch (err) {
+          showBanner('网络请求异常：' + (err && err.message ? err.message : String(err)));
+        } finally {
+          state.autoWarmupUpdating = false;
+          updateAutoWarmupToggle();
+        }
+      }
+
+      // Event bindings
+      el.modelSelect.addEventListener('change', () => {
+        if (el.modelSelect.value === CUSTOM_MODEL_VALUE) {
+          el.modelCustomInput.hidden = false;
+          el.modelCustomInput.focus();
+          const customVal = el.modelCustomInput.value.trim();
+          if (customVal) {
+            state.selectedModel = customVal;
+            safeStorageSet(window.localStorage, STORAGE_MODEL_KEY, customVal);
+            if (state.autoWarmup && state.autoWarmup.enabled) {
+              updateAutoWarmup(true, false);
+            }
+          }
+          return;
+        }
+        el.modelCustomInput.hidden = true;
+        const val = el.modelSelect.value.trim();
+        if (val) {
+          state.selectedModel = val;
+          safeStorageSet(window.localStorage, STORAGE_MODEL_KEY, val);
+        } else {
+          safeStorageRemove(window.localStorage, STORAGE_MODEL_KEY);
+          state.selectedModel = state.defaultModel;
+        }
+        if (state.autoWarmup && state.autoWarmup.enabled) {
+          updateAutoWarmup(true, false);
+        }
+      });
+
+      el.modelCustomInput.addEventListener('change', () => {
+        const val = el.modelCustomInput.value.trim();
+        if (val) {
+          state.selectedModel = val;
+          safeStorageSet(window.localStorage, STORAGE_MODEL_KEY, val);
+        } else {
+          safeStorageRemove(window.localStorage, STORAGE_MODEL_KEY);
+          state.selectedModel = state.defaultModel;
+          updateModelDatalist();
+        }
+        if (state.autoWarmup && state.autoWarmup.enabled) {
+          updateAutoWarmup(true, false);
+        }
+      });
+
+      el.effortSelect.addEventListener('change', () => {
+        const val = getSelectedReasoningEffort();
+        safeStorageSet(window.localStorage, STORAGE_EFFORT_KEY, val);
+        el.effortSelect.value = val;
+        if (state.autoWarmup && state.autoWarmup.enabled) {
+          updateAutoWarmup(true, false);
+        }
+      });
+
+      el.promptInput.addEventListener('change', () => {
+        const val = el.promptInput.value.trim();
+        if (val) {
+          safeStorageSet(window.localStorage, STORAGE_PROMPT_KEY, val);
+        } else {
+          safeStorageRemove(window.localStorage, STORAGE_PROMPT_KEY);
+          el.promptInput.value = state.prompt || '你好呀~';
+        }
+        if (state.autoWarmup && state.autoWarmup.enabled) {
+          updateAutoWarmup(true, false);
+        }
+      });
+
+      el.autoWarmupCheckbox.addEventListener('change', () => {
+        const nextEnabled = el.autoWarmupCheckbox.checked;
+        updateAutoWarmup(nextEnabled, nextEnabled);
+      });
+
+      el.warmupAllBtn.addEventListener('click', () => {
+        triggerWarmupAll();
+      });
+
+      el.refreshBtn.addEventListener('click', () => {
+        loadAuths();
+      });
+
+      el.keyToggleBtn.addEventListener('click', () => {
+        const isOpen = el.keyDrawer.classList.contains('open');
+        setKeyDrawerOpen(!isOpen);
+      });
+
+      el.keyEyeBtn.addEventListener('click', () => {
+        const isPassword = el.keyInput.type === 'password';
+        el.keyInput.type = isPassword ? 'text' : 'password';
+      });
+
+      el.keySaveBtn.addEventListener('click', () => {
+        const key = el.keyInput.value.trim();
+        if (key) {
+          safeStorageSet(window.localStorage, STORAGE_MGMT_KEY, key);
+        } else {
+          safeStorageRemove(window.localStorage, STORAGE_MGMT_KEY);
+        }
+        updateKeyIndicator();
+        setKeyDrawerOpen(false);
+        loadAuths();
+      });
+
+      el.keyInput.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          el.keySaveBtn.click();
+        }
+      });
+
+      el.keyClearBtn.addEventListener('click', () => {
+        el.keyInput.value = '';
+        safeStorageRemove(window.localStorage, STORAGE_MGMT_KEY);
+        updateKeyIndicator();
+      });
+
+      // Bootstrap
+      const initialKey = discoverManagementKey();
+      if (initialKey) {
+        el.keyInput.value = initialKey;
+      }
+      updateKeyIndicator();
+      initModelInput();
+      initEffortSelect();
+      initPromptInput();
+      updateAutoWarmupToggle();
+      updateModelDatalist();
+      updateWarmupAllButton();
+      loadAuths();
+    })();
+  </script>
+</body>
+</html>

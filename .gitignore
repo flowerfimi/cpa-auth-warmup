@@ -1,0 +1,11 @@
+AGENTS.md
+dist/
+build/
+release/
+*.so
+*.h
+*.dll
+*.dylib
+*.zip
+checksums.txt
+.DS_Store

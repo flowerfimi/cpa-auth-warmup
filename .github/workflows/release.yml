@@ -1,0 +1,81 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version without leading v (e.g. 0.1.0)"
+        required: false
+        default: "0.1.0"
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: ubuntu-latest
+    container:
+      image: golang:1.24-bookworm
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install zip and ARM64 cross-compiler
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends zip gcc-aarch64-linux-gnu libc6-dev-arm64-cross
+
+      - name: Run unit tests
+        run: go test -v ./...
+
+      - name: Determine release version
+        id: meta
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            VERSION="${GITHUB_REF_NAME#v}"
+          else
+            VERSION="${{ inputs.version }}"
+            VERSION="${VERSION#v}"
+          fi
+          if [ -z "${VERSION}" ]; then
+            VERSION="0.1.0"
+          fi
+          echo "version=${VERSION}" >> "${GITHUB_OUTPUT}"
+          echo "tag=v${VERSION}" >> "${GITHUB_OUTPUT}"
+          echo "Resolved release version: ${VERSION}"
+
+      - name: Build Linux amd64 and arm64 c-shared plugins
+        run: |
+          mkdir -p build/amd64 build/arm64 release
+          CGO_ENABLED=1 GOOS=linux GOARCH=amd64 GOAMD64=v1 CGO_CFLAGS="-march=x86-64" \
+            go build -buildvcs=false -trimpath -ldflags="-s -w" -buildmode=c-shared \
+            -o build/amd64/cpa-auth-warmup.so .
+          CGO_ENABLED=1 GOOS=linux GOARCH=arm64 GOARM64=v8.0 CC=aarch64-linux-gnu-gcc CGO_CFLAGS="-march=armv8-a" \
+            go build -buildvcs=false -trimpath -ldflags="-s -w" -buildmode=c-shared \
+            -o build/arm64/cpa-auth-warmup.so .
+
+      - name: Package CPA Plugin Store archives and checksums
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          (cd build/amd64 && zip -9 -X "../../release/cpa-auth-warmup_${VERSION}_linux_amd64.zip" cpa-auth-warmup.so)
+          (cd build/arm64 && zip -9 -X "../../release/cpa-auth-warmup_${VERSION}_linux_arm64.zip" cpa-auth-warmup.so)
+          (cd release && sha256sum \
+            "cpa-auth-warmup_${VERSION}_linux_amd64.zip" \
+            "cpa-auth-warmup_${VERSION}_linux_arm64.zip" > checksums.txt)
+          cat release/checksums.txt
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            release/cpa-auth-warmup_${{ steps.meta.outputs.version }}_linux_amd64.zip
+            release/cpa-auth-warmup_${{ steps.meta.outputs.version }}_linux_arm64.zip
+            release/checksums.txt

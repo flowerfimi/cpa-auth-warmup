@@ -1,0 +1,37 @@
+{
+  "id": "cpa-auth-warmup",
+  "name": "cpa-auth-warmup",
+  "version": "0.1.0",
+  "author": "flowerfimi",
+  "repository": "https://github.com/flowerfimi/cpa-auth-warmup",
+  "logo": "assets/logo.svg",
+  "description": "CLIProxyAPI 插件：Codex 认证文件零差异预热、5h/周限额展示与 5h 刷新后自动预热",
+  "abi_version": 1,
+  "schema_version": 13,
+  "capabilities": {
+    "management_api": true,
+    "request_interceptor": true,
+    "request_interceptor_omit_body_before": true,
+    "request_interceptor_omit_body_after": true
+  },
+  "routes": [
+    {
+      "method": "GET",
+      "path": "/v0/management/plugins/cpa-auth-warmup/auths"
+    },
+    {
+      "method": "POST",
+      "path": "/v0/management/plugins/cpa-auth-warmup/trigger"
+    },
+    {
+      "method": "POST",
+      "path": "/v0/management/plugins/cpa-auth-warmup/auto-warmup"
+    }
+  ],
+  "resources": [
+    {
+      "path": "/v0/resource/plugins/cpa-auth-warmup/index.html",
+      "menu": "单账号预热"
+    }
+  ]
+}
