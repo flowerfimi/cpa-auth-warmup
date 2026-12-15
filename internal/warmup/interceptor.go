@@ -240,7 +240,7 @@ func (i *Interceptor) HandleAfterAuth(req abi.RequestInterceptRequest) abi.Reque
 			ResponseHeaders: http.Header{
 				"Content-Type": []string{"application/json; charset=utf-8"},
 			},
-			ResponseBody: []byte(`{"error":{"message":"目标账号上游请求失败（已阻断切号）"}}`),
+			ResponseBody: []byte(`{"error":{"message":"upstream failed (failover blocked)"}}`),
 		}
 
 	default:

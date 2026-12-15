@@ -13,7 +13,7 @@ import (
 
 const (
 	PluginID      = "cpa-auth-warmup"
-	PluginVersion = "0.2.0"
+	PluginVersion = "0.3.0"
 
 	DefaultModel           = "gpt-6-luna"
 	DefaultReasoningEffort = "low"

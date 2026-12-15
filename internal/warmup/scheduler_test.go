@@ -536,3 +536,228 @@ func TestAutoWarmupRuntimeTimingUpdateAndValidation(t *testing.T) {
 		}
 	}
 }
+
+func TestSchedulerWeeklyOnlyAndDualWindowCases(t *testing.T) {
+	t.Run("weekly-only account classifies into SecondaryWindow and triggers on weekly reset", func(t *testing.T) {
+		now := time.Date(2026, 12, 16, 1, 0, 0, 0, time.UTC)
+		weeklyReset := now.Add(48 * time.Hour)
+
+		cfg := DefaultConfig()
+		cfg.AutoWarmupEnabled = true
+		cfg.AutoWarmupDelaySeconds = 60
+
+		authClient := stubHostAuthClient{
+			files: []abi.HostAuthFileEntry{{AuthIndex: "weekly-only", Provider: "codex"}},
+		}
+
+		var triggers int32
+		weeklyActive := true
+		s := NewScheduler(cfg, authClient, nil, func(authIndex, model, effort, prompt string) TriggerResponse {
+			atomic.AddInt32(&triggers, 1)
+			return TriggerResponse{OK: true, StatusCode: 200}
+		})
+		s.now = func() time.Time { return now }
+		s.stagger = 0
+		s.postWarmupRefreshDelay = 0
+		s.usageFetcher = func(authIndex, userAgent string, timeout time.Duration) (*WhamUsageSnapshot, error) {
+			// OpenAI puts the 7d window in primary_window with secondary_window == nil.
+			if weeklyActive {
+				return &WhamUsageSnapshot{
+					Allowed: true,
+					PrimaryWindow: &WhamWindow{
+						UsedPercent:        20,
+						LimitWindowSeconds: 604800,
+						ResetAfterSeconds:  172800,
+						ResetAt:            weeklyReset.Unix(),
+					},
+				}, nil
+			}
+			return &WhamUsageSnapshot{
+				Allowed: true,
+				PrimaryWindow: &WhamWindow{
+					UsedPercent:        0,
+					LimitWindowSeconds: 604800,
+					ResetAfterSeconds:  604798, // idle/just-reset
+					ResetAt:            now.Add(604798 * time.Second).Unix(),
+				},
+			}, nil
+		}
+
+		// While weekly window is active: does not trigger, schedules weeklyReset + 60s, has_primary_window=false.
+		s.RunOnce(context.Background())
+		if atomic.LoadInt32(&triggers) != 0 {
+			t.Fatalf("expected 0 triggers while weekly active, got %d", triggers)
+		}
+		q := s.QuotaFor("weekly-only")
+		if q == nil || q.HasPrimaryWindow || !q.HasSecondaryWindow || !q.SecondaryWindowActive {
+			t.Fatalf("expected weekly-only flags (has_primary=false, has_secondary=true, secondary_active=true), got %+v", q)
+		}
+		expectedNext := weeklyReset.Add(60 * time.Second).Format(time.RFC3339)
+		if q.NextAutoWarmupAt != expectedNext {
+			t.Fatalf("expected NextAutoWarmupAt=%s, got %s", expectedNext, q.NextAutoWarmupAt)
+		}
+
+		// After weekly window resets: triggers once!
+		now = weeklyReset.Add(61 * time.Second)
+		weeklyActive = false
+		s.RunOnce(context.Background())
+		if atomic.LoadInt32(&triggers) != 1 {
+			t.Fatalf("expected 1 trigger after weekly reset, got %d", triggers)
+		}
+	})
+
+	t.Run("dual-window weekly reset while 5h active <100% triggers immediately even after recent 5h warmup", func(t *testing.T) {
+		now := time.Date(2026, 12, 16, 1, 0, 0, 0, time.UTC)
+		fiveHourReset := now.Add(3 * time.Hour)
+
+		cfg := DefaultConfig()
+		cfg.AutoWarmupEnabled = true
+		cfg.AutoWarmupDelaySeconds = 60
+
+		authClient := stubHostAuthClient{
+			files: []abi.HostAuthFileEntry{{AuthIndex: "dual-1", Provider: "codex"}},
+		}
+
+		var triggers int32
+		s := NewScheduler(cfg, authClient, nil, func(authIndex, model, effort, prompt string) TriggerResponse {
+			atomic.AddInt32(&triggers, 1)
+			return TriggerResponse{OK: true, StatusCode: 200}
+		})
+		s.now = func() time.Time { return now }
+		s.stagger = 0
+		s.postWarmupRefreshDelay = 0
+		// Simulate 5h warmup happened 2h ago (within 4h30m 5h cooldown, but weekly cooldown is independent!).
+		s.states["dual-1"] = &accountScheduleState{
+			seenFiveHourWindow: true,
+			seenWeeklyWindow:   true,
+			last5hWarmupAt:     now.Add(-2 * time.Hour),
+		}
+		s.usageFetcher = func(authIndex, userAgent string, timeout time.Duration) (*WhamUsageSnapshot, error) {
+			return &WhamUsageSnapshot{
+				Allowed: true,
+				PrimaryWindow: &WhamWindow{
+					UsedPercent:        15,
+					LimitWindowSeconds: 18000,
+					ResetAfterSeconds:  10800,
+					ResetAt:            fiveHourReset.Unix(),
+				},
+				SecondaryWindow: &WhamWindow{
+					UsedPercent:        0,
+					LimitWindowSeconds: 604800,
+					ResetAfterSeconds:  604795, // weekly just reset!
+					ResetAt:            now.Add(604795 * time.Second).Unix(),
+				},
+			}, nil
+		}
+
+		s.RunOnce(context.Background())
+		if atomic.LoadInt32(&triggers) != 1 {
+			t.Fatalf("expected immediate trigger on weekly reset while 5h active <100%%, got %d", triggers)
+		}
+
+		// Subsequent scan 10m later must NOT re-trigger due to 24h weekly cooldown.
+		now = now.Add(10 * time.Minute)
+		s.RunOnce(context.Background())
+		if atomic.LoadInt32(&triggers) != 1 {
+			t.Fatalf("expected 24h weekly cooldown to block duplicate trigger, got %d", triggers)
+		}
+	})
+
+	t.Run("dual-window weekly reset while 5h at 100% waits for 5h reset", func(t *testing.T) {
+		now := time.Date(2026, 12, 16, 1, 0, 0, 0, time.UTC)
+		fiveHourReset := now.Add(2 * time.Hour)
+
+		cfg := DefaultConfig()
+		cfg.AutoWarmupEnabled = true
+		cfg.AutoWarmupDelaySeconds = 60
+
+		authClient := stubHostAuthClient{
+			files: []abi.HostAuthFileEntry{{AuthIndex: "dual-5h-full", Provider: "codex"}},
+		}
+
+		var triggers int32
+		s := NewScheduler(cfg, authClient, nil, func(authIndex, model, effort, prompt string) TriggerResponse {
+			atomic.AddInt32(&triggers, 1)
+			return TriggerResponse{OK: true, StatusCode: 200}
+		})
+		s.now = func() time.Time { return now }
+		s.stagger = 0
+		s.postWarmupRefreshDelay = 0
+		s.usageFetcher = func(authIndex, userAgent string, timeout time.Duration) (*WhamUsageSnapshot, error) {
+			return &WhamUsageSnapshot{
+				Allowed: true,
+				PrimaryWindow: &WhamWindow{
+					UsedPercent:        100, // 5h exhausted!
+					LimitWindowSeconds: 18000,
+					ResetAfterSeconds:  7200,
+					ResetAt:            fiveHourReset.Unix(),
+				},
+				SecondaryWindow: &WhamWindow{
+					UsedPercent:        0,
+					LimitWindowSeconds: 604800,
+					ResetAfterSeconds:  604795, // weekly already reset!
+					ResetAt:            now.Add(604795 * time.Second).Unix(),
+				},
+			}, nil
+		}
+
+		s.RunOnce(context.Background())
+		if atomic.LoadInt32(&triggers) != 0 {
+			t.Fatalf("must NOT trigger while 5h is 100%%, got %d", triggers)
+		}
+		q := s.QuotaFor("dual-5h-full")
+		expectedNext := fiveHourReset.Add(60 * time.Second).Format(time.RFC3339)
+		if q == nil || q.NextAutoWarmupAt != expectedNext {
+			t.Fatalf("expected NextAutoWarmupAt=%s (waiting for 5h reset), got %+v", expectedNext, q)
+		}
+	})
+
+	t.Run("dual-window 5h reset while weekly at 100% skips and schedules weekly reset", func(t *testing.T) {
+		now := time.Date(2026, 12, 16, 1, 0, 0, 0, time.UTC)
+		weeklyReset := now.Add(36 * time.Hour)
+
+		cfg := DefaultConfig()
+		cfg.AutoWarmupEnabled = true
+		cfg.AutoWarmupDelaySeconds = 60
+
+		authClient := stubHostAuthClient{
+			files: []abi.HostAuthFileEntry{{AuthIndex: "dual-weekly-full", Provider: "codex"}},
+		}
+
+		var triggers int32
+		s := NewScheduler(cfg, authClient, nil, func(authIndex, model, effort, prompt string) TriggerResponse {
+			atomic.AddInt32(&triggers, 1)
+			return TriggerResponse{OK: true, StatusCode: 200}
+		})
+		s.now = func() time.Time { return now }
+		s.stagger = 0
+		s.postWarmupRefreshDelay = 0
+		s.usageFetcher = func(authIndex, userAgent string, timeout time.Duration) (*WhamUsageSnapshot, error) {
+			return &WhamUsageSnapshot{
+				Allowed: true,
+				PrimaryWindow: &WhamWindow{
+					UsedPercent:        0,
+					LimitWindowSeconds: 18000,
+					ResetAfterSeconds:  17995, // 5h reset!
+					ResetAt:            now.Add(17995 * time.Second).Unix(),
+				},
+				SecondaryWindow: &WhamWindow{
+					UsedPercent:        100, // weekly exhausted!
+					LimitWindowSeconds: 604800,
+					ResetAfterSeconds:  129600,
+					ResetAt:            weeklyReset.Unix(),
+				},
+			}, nil
+		}
+
+		s.RunOnce(context.Background())
+		if atomic.LoadInt32(&triggers) != 0 {
+			t.Fatalf("must NOT trigger while weekly is 100%%, got %d", triggers)
+		}
+		q := s.QuotaFor("dual-weekly-full")
+		expectedNext := weeklyReset.Add(60 * time.Second).Format(time.RFC3339)
+		if q == nil || q.NextAutoWarmupAt != expectedNext {
+			t.Fatalf("expected NextAutoWarmupAt=%s (waiting for weekly reset), got %+v", expectedNext, q)
+		}
+	})
+}

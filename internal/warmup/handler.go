@@ -420,7 +420,7 @@ func (h *Handler) Trigger(authIndex, model, reasoningEffort, prompt string) Trig
 				StatusCode: http.StatusConflict,
 				Model:      model,
 				AuthIndex:  authIndex,
-				Error:      "目标账号已禁用，无法发送预热请求",
+				Error:      "auth disabled",
 			}
 		}
 		if targetAuth.Unavailable {
@@ -536,8 +536,8 @@ func (h *Handler) Trigger(authIndex, model, reasoningEffort, prompt string) Trig
 
 	errMsg := extractErrorMessage(resp.StatusCode, respBody)
 	if resp.StatusCode == http.StatusBadGateway || resp.StatusCode == http.StatusServiceUnavailable {
-		var statusMsg, nextRetry, primaryReset string
-		var primaryPct int
+		var statusMsg, nextRetry, primaryReset, secondaryReset string
+		var primaryPct, secondaryPct int
 		if targetAuth := h.findAuthByIndex(authIndex); targetAuth != nil {
 			statusMsg = targetAuth.StatusMessage
 			nextRetry = targetAuth.NextRetryAfter
@@ -546,12 +546,18 @@ func (h *Handler) Trigger(authIndex, model, reasoningEffort, prompt string) Trig
 			if q := sched.QuotaFor(authIndex); q != nil {
 				primaryPct = q.PrimaryUsedPercent
 				primaryReset = q.PrimaryResetAt
+				secondaryPct = q.SecondaryUsedPercent
+				secondaryReset = q.SecondaryResetAt
 			}
 		}
-		if summary := summarizeUpstreamError(statusMsg, nextRetry, primaryPct, primaryReset); summary != "" {
+		quotaReset := primaryReset
+		if secondaryPct >= 100 && secondaryReset != "" {
+			quotaReset = secondaryReset
+		}
+		if summary := summarizeUpstreamError(statusMsg, nextRetry, primaryPct >= 100 || secondaryPct >= 100, quotaReset); summary != "" {
 			errMsg = summary
 		} else if resp.StatusCode == http.StatusBadGateway {
-			errMsg = "目标账号上游请求失败（已阻断切号）"
+			errMsg = "upstream failed (failover blocked)"
 		}
 	}
 
@@ -583,47 +589,41 @@ func (h *Handler) findAuthByIndex(authIndex string) *abi.HostAuthFileEntry {
 }
 
 func formatAuthUnavailableError(entry *abi.HostAuthFileEntry) string {
-	if summary := summarizeUpstreamError(entry.StatusMessage, entry.NextRetryAfter, 0, ""); summary != "" {
-		return summary
+	raw := strings.TrimSpace(entry.StatusMessage)
+	errType, errMsg := parseErrorStatusMessage(raw)
+	reset := formatShortResetTime(entry.NextRetryAfter)
+
+	if isUsageLimitReached(errType, raw) {
+		if reset != "" {
+			return "usage_limit_reached (resets " + reset + ")"
+		}
+		return "usage_limit_reached"
 	}
-	if next := formatShortResetTime(entry.NextRetryAfter); next != "" {
-		return "目标账号当前处于冷却或不可用状态（预计恢复 " + next + "）"
+
+	reason := firstNonEmpty(errMsg, errType)
+	if reason != "" {
+		shortReason := truncateRunes(reason, 80)
+		if reset != "" {
+			return "auth unavailable (resets " + reset + "): " + shortReason
+		}
+		return "auth unavailable: " + shortReason
 	}
-	return "目标账号当前处于冷却或不可用状态"
+	if reset != "" {
+		return "auth unavailable (resets " + reset + ")"
+	}
+	return "auth unavailable"
 }
 
-func summarizeUpstreamError(statusMessage, nextRetryAfter string, primaryUsedPct int, primaryResetAt string) string {
+func summarizeUpstreamError(statusMessage, nextRetryAfter string, quotaExhausted bool, quotaResetAt string) string {
 	raw := strings.TrimSpace(statusMessage)
-	errType := ""
-	errMsg := ""
+	errType, errMsg := parseErrorStatusMessage(raw)
 
-	if raw != "" {
-		var parsed struct {
-			Error struct {
-				Type    string `json:"type"`
-				Code    string `json:"code"`
-				Message string `json:"message"`
-			} `json:"error"`
-			Type    string `json:"type"`
-			Message string `json:"message"`
-		}
-		if err := json.Unmarshal([]byte(raw), &parsed); err == nil {
-			errType = firstNonEmpty(parsed.Error.Type, parsed.Error.Code, parsed.Type)
-			errMsg = firstNonEmpty(parsed.Error.Message, parsed.Message)
-		} else {
-			errMsg = raw
-		}
-	}
-
-	isQuotaExhausted := primaryUsedPct >= 100 ||
-		strings.EqualFold(errType, "usage_limit_reached") ||
-		strings.Contains(strings.ToLower(raw), "usage_limit_reached")
-	if isQuotaExhausted {
-		reset := formatShortResetTime(firstNonEmpty(nextRetryAfter, primaryResetAt))
+	if quotaExhausted || isUsageLimitReached(errType, raw) {
+		reset := formatShortResetTime(firstNonEmpty(nextRetryAfter, quotaResetAt))
 		if reset != "" {
-			return "目标账号额度已用尽（预计恢复 " + reset + "）"
+			return "usage_limit_reached (resets " + reset + ")"
 		}
-		return "目标账号额度已用尽"
+		return "usage_limit_reached"
 	}
 
 	reason := firstNonEmpty(errMsg, errType)
@@ -632,9 +632,34 @@ func summarizeUpstreamError(statusMessage, nextRetryAfter string, primaryUsedPct
 	}
 	shortReason := truncateRunes(reason, 80)
 	if reset := formatShortResetTime(nextRetryAfter); reset != "" {
-		return "目标账号上游失败（预计恢复 " + reset + "）：" + shortReason
+		return "upstream failed (resets " + reset + "): " + shortReason
 	}
-	return "目标账号上游失败：" + shortReason
+	return "upstream failed: " + shortReason
+}
+
+func parseErrorStatusMessage(raw string) (errType, errMsg string) {
+	if raw == "" {
+		return "", ""
+	}
+	var parsed struct {
+		Error struct {
+			Type    string `json:"type"`
+			Code    string `json:"code"`
+			Message string `json:"message"`
+		} `json:"error"`
+		Type    string `json:"type"`
+		Message string `json:"message"`
+	}
+	if err := json.Unmarshal([]byte(raw), &parsed); err == nil {
+		return firstNonEmpty(parsed.Error.Type, parsed.Error.Code, parsed.Type),
+			firstNonEmpty(parsed.Error.Message, parsed.Message)
+	}
+	return "", raw
+}
+
+func isUsageLimitReached(errType, raw string) bool {
+	return strings.EqualFold(errType, "usage_limit_reached") ||
+		strings.Contains(strings.ToLower(raw), "usage_limit_reached")
 }
 
 func formatShortResetTime(raw string) string {

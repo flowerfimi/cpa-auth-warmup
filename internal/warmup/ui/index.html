@@ -1065,17 +1065,17 @@
           >
         </label>
 
-        <label id="auto-warmup-toggle" class="auto-toggle" for="auto-warmup-checkbox" title="在 Codex 5h 额度刷新后自动发送一次预热请求">
+        <label id="auto-warmup-toggle" class="auto-toggle" for="auto-warmup-checkbox" title="在 Codex 5h 或周限额刷新后自动发送一次预热请求">
           <input id="auto-warmup-checkbox" type="checkbox">
           <span class="switch-track" aria-hidden="true"></span>
-          <span>5h刷新后自动预热</span>
+          <span>自动预热</span>
         </label>
       </div>
 
       <div id="schedule-drawer" class="schedule-drawer">
         <div class="schedule-drawer-inner">
           <label class="field-group" for="delay-seconds-input">
-            <span class="field-label">5h 刷新后延迟 (秒)</span>
+            <span class="field-label">额度刷新后延迟 (秒)</span>
             <input
               id="delay-seconds-input"
               class="num-input"
@@ -1654,22 +1654,32 @@
         const box = document.createElement('div');
         box.className = 'quota-box';
 
-        const primaryInactive = quota.window_active
-          ? ''
-          : (quota.check_error ? '状态未知' : '待激活');
-        const primaryDanger =
-          typeof quota.primary_used_percent === 'number' && quota.primary_used_percent >= 100;
-        box.appendChild(
-          buildQuotaMetricRow(
-            '5h 限额',
-            quota.primary_used_percent,
-            quota.primary_reset_at,
-            primaryInactive,
-            primaryDanger
-          )
-        );
+        if (quota.has_primary_window !== false) {
+          const primaryInactive = quota.window_active
+            ? ''
+            : (quota.check_error ? '状态未知' : '待激活');
+          const primaryDanger =
+            typeof quota.primary_used_percent === 'number' && quota.primary_used_percent >= 100;
+          box.appendChild(
+            buildQuotaMetricRow(
+              '5h 限额',
+              quota.primary_used_percent,
+              quota.primary_reset_at,
+              primaryInactive,
+              primaryDanger
+            )
+          );
+        }
 
-        if (typeof quota.secondary_used_percent === 'number' || quota.secondary_reset_at) {
+        const showWeekly =
+          Boolean(quota.has_secondary_window) ||
+          typeof quota.secondary_used_percent === 'number' ||
+          Boolean(quota.secondary_reset_at);
+        if (showWeekly) {
+          const weeklyInactive =
+            (quota.has_secondary_window && quota.secondary_window_active === false)
+              ? (quota.check_error ? '状态未知' : '待激活')
+              : '';
           const weeklyDanger =
             typeof quota.secondary_used_percent === 'number' && quota.secondary_used_percent >= 100;
           box.appendChild(
@@ -1677,7 +1687,7 @@
               '周限额',
               quota.secondary_used_percent,
               quota.secondary_reset_at,
-              '',
+              weeklyInactive,
               weeklyDanger
             )
           );

@@ -732,8 +732,8 @@ func TestHandleTriggerUnavailableAndDisabledAuth(t *testing.T) {
 	if coolOut.OK || coolOut.StatusCode != http.StatusServiceUnavailable {
 		t.Fatalf("expected ok=false status=503, got %+v", coolOut)
 	}
-	if coolOut.Error != "目标账号额度已用尽（预计恢复 12-15 22:48）" {
-		t.Fatalf("expected concise quota-exhausted error, got %q", coolOut.Error)
+	if coolOut.Error != "usage_limit_reached (resets 12-15 22:48)" {
+		t.Fatalf("expected concise English quota-exhausted error, got %q", coolOut.Error)
 	}
 
 	// Disabled target returns clear conflict error without loopback.
@@ -746,7 +746,7 @@ func TestHandleTriggerUnavailableAndDisabledAuth(t *testing.T) {
 	if err := json.Unmarshal(disResp.Body, &disOut); err != nil {
 		t.Fatalf("unmarshal failed: %v", err)
 	}
-	if disOut.OK || disOut.StatusCode != http.StatusConflict || !strings.Contains(disOut.Error, "禁用") {
+	if disOut.OK || disOut.StatusCode != http.StatusConflict || disOut.Error != "auth disabled" {
 		t.Fatalf("expected disabled conflict error, got %+v", disOut)
 	}
 }
@@ -779,7 +779,7 @@ func TestHandleTriggerFailoverBlockedSummarizesUpstreamReason(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusBadGateway)
-		_, _ = w.Write([]byte(`{"error":{"message":"目标账号上游请求失败（已阻断切号）"}}`))
+		_, _ = w.Write([]byte(`{"error":{"message":"upstream failed (failover blocked)"}}`))
 	}))
 	defer server.Close()
 
@@ -800,8 +800,8 @@ func TestHandleTriggerFailoverBlockedSummarizesUpstreamReason(t *testing.T) {
 	if out.OK || out.StatusCode != http.StatusBadGateway {
 		t.Fatalf("expected ok=false status=502, got %+v", out)
 	}
-	if out.Error != "目标账号额度已用尽（预计恢复 12-16 05:09）" {
-		t.Fatalf("expected concise Chinese summary without raw JSON, got %q", out.Error)
+	if out.Error != "usage_limit_reached (resets 12-16 05:09)" {
+		t.Fatalf("expected concise English summary without raw JSON, got %q", out.Error)
 	}
 	if strings.Contains(out.Error, "{") {
 		t.Fatalf("error must not leak raw JSON: %q", out.Error)

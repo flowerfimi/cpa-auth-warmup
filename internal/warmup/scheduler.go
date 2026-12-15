@@ -11,12 +11,14 @@ import (
 )
 
 const (
-	autoWarmupHardCooldown = 4*time.Hour + 30*time.Minute
-	defaultWindowDuration  = 5 * time.Hour
-	quotaCacheTTL          = 60 * time.Second
-	defaultScanStagger     = 300 * time.Millisecond
-	defaultPostWarmupDelay = 3 * time.Second
-	defaultPostManualDelay = 2 * time.Second
+	autoWarmup5hHardCooldown     = 4*time.Hour + 30*time.Minute
+	autoWarmupWeeklyHardCooldown = 24 * time.Hour
+	defaultWindowDuration        = 5 * time.Hour
+	defaultWeeklyWindowDuration  = 7 * 24 * time.Hour
+	quotaCacheTTL                = 60 * time.Second
+	defaultScanStagger           = 300 * time.Millisecond
+	defaultPostWarmupDelay       = 3 * time.Second
+	defaultPostManualDelay       = 2 * time.Second
 )
 
 // AutoWarmupStatus is exposed in GET /auths and POST /auto-warmup responses.
@@ -32,19 +34,22 @@ type AutoWarmupStatus struct {
 
 // QuotaStatus is attached per Codex OAuth auth item in GET /auths.
 type QuotaStatus struct {
-	WindowActive         bool   `json:"window_active"`
-	PrimaryUsedPercent   int    `json:"primary_used_percent"`
-	PrimaryResetAt       string `json:"primary_reset_at,omitempty"`
-	SecondaryUsedPercent int    `json:"secondary_used_percent"`
-	SecondaryResetAt     string `json:"secondary_reset_at,omitempty"`
-	Allowed              bool   `json:"allowed"`
-	LimitReached         bool   `json:"limit_reached"`
-	NextAutoWarmupAt     string `json:"next_auto_warmup_at,omitempty"`
-	LastAutoWarmupAt     string `json:"last_auto_warmup_at,omitempty"`
-	LastAutoWarmupOK     bool   `json:"last_auto_warmup_ok,omitempty"`
-	LastAutoWarmupError  string `json:"last_auto_warmup_error,omitempty"`
-	LastCheckedAt        string `json:"last_checked_at,omitempty"`
-	CheckError           string `json:"check_error,omitempty"`
+	HasPrimaryWindow      bool   `json:"has_primary_window"`
+	WindowActive          bool   `json:"window_active"`
+	PrimaryUsedPercent    int    `json:"primary_used_percent"`
+	PrimaryResetAt        string `json:"primary_reset_at,omitempty"`
+	HasSecondaryWindow    bool   `json:"has_secondary_window"`
+	SecondaryWindowActive bool   `json:"secondary_window_active"`
+	SecondaryUsedPercent  int    `json:"secondary_used_percent"`
+	SecondaryResetAt      string `json:"secondary_reset_at,omitempty"`
+	Allowed               bool   `json:"allowed"`
+	LimitReached          bool   `json:"limit_reached"`
+	NextAutoWarmupAt      string `json:"next_auto_warmup_at,omitempty"`
+	LastAutoWarmupAt      string `json:"last_auto_warmup_at,omitempty"`
+	LastAutoWarmupOK      bool   `json:"last_auto_warmup_ok,omitempty"`
+	LastAutoWarmupError   string `json:"last_auto_warmup_error,omitempty"`
+	LastCheckedAt         string `json:"last_checked_at,omitempty"`
+	CheckError            string `json:"check_error,omitempty"`
 }
 
 // UsageFetcherFunc fetches a WhamUsageSnapshot for a single auth_index.
@@ -54,23 +59,30 @@ type UsageFetcherFunc func(authIndex, userAgent string, timeout time.Duration) (
 type TriggerFunc func(authIndex, model, reasoningEffort, prompt string) TriggerResponse
 
 type accountScheduleState struct {
-	notOAuth            bool
-	hasQuota            bool
-	windowActive        bool
-	primaryUsedPercent  int
-	primaryResetAt      time.Time
-	secondaryUsedPct    int
-	secondaryResetAt    time.Time
-	allowed             bool
-	limitReached        bool
-	nextAutoWarmupAt    time.Time
-	lastAutoWarmupAt    time.Time
-	lastAutoWarmupOK    bool
-	lastAutoWarmupError string
-	lastCheckedAt       time.Time
-	checkError          string
-	consecutiveErrors   int
-	backoffUntil        time.Time
+	notOAuth              bool
+	hasQuota              bool
+	seenFiveHourWindow    bool
+	seenWeeklyWindow      bool
+	hasPrimaryWindow      bool
+	windowActive          bool
+	primaryUsedPercent    int
+	primaryResetAt        time.Time
+	hasSecondaryWindow    bool
+	secondaryWindowActive bool
+	secondaryUsedPct      int
+	secondaryResetAt      time.Time
+	allowed               bool
+	limitReached          bool
+	nextAutoWarmupAt      time.Time
+	last5hWarmupAt        time.Time
+	lastWeeklyWarmupAt    time.Time
+	lastAutoWarmupAt      time.Time
+	lastAutoWarmupOK      bool
+	lastAutoWarmupError   string
+	lastCheckedAt         time.Time
+	checkError            string
+	consecutiveErrors     int
+	backoffUntil          time.Time
 }
 
 // Scheduler manages event-driven post-5h-reset auto-warmups and cached Codex quota snapshots.
@@ -181,8 +193,10 @@ func (s *Scheduler) SetRuntime(enabled *bool, model, reasoningEffort, prompt str
 		s.delaySeconds = d
 		newDelay := time.Duration(d) * time.Second
 		for _, st := range s.states {
-			if st.windowActive && !st.primaryResetAt.IsZero() {
-				st.nextAutoWarmupAt = st.primaryResetAt.Add(newDelay)
+			if st.hasQuota {
+				if next := computeNextFromState(st, newDelay); !next.IsZero() {
+					st.nextAutoWarmupAt = next
+				}
 			}
 		}
 		timingChanged = true
@@ -249,14 +263,17 @@ func (s *Scheduler) QuotaFor(authIndex string) *QuotaStatus {
 	}
 
 	out := &QuotaStatus{
-		WindowActive:         st.windowActive,
-		PrimaryUsedPercent:   st.primaryUsedPercent,
-		SecondaryUsedPercent: st.secondaryUsedPct,
-		Allowed:              st.allowed,
-		LimitReached:         st.limitReached,
-		LastAutoWarmupOK:     st.lastAutoWarmupOK,
-		LastAutoWarmupError:  st.lastAutoWarmupError,
-		CheckError:           st.checkError,
+		HasPrimaryWindow:      st.hasPrimaryWindow,
+		WindowActive:          st.windowActive,
+		PrimaryUsedPercent:    st.primaryUsedPercent,
+		HasSecondaryWindow:    st.hasSecondaryWindow,
+		SecondaryWindowActive: st.secondaryWindowActive,
+		SecondaryUsedPercent:  st.secondaryUsedPct,
+		Allowed:               st.allowed,
+		LimitReached:          st.limitReached,
+		LastAutoWarmupOK:      st.lastAutoWarmupOK,
+		LastAutoWarmupError:   st.lastAutoWarmupError,
+		CheckError:            st.checkError,
 	}
 	if !st.primaryResetAt.IsZero() {
 		out.PrimaryResetAt = st.primaryResetAt.Format(time.RFC3339)
@@ -485,10 +502,10 @@ func (s *Scheduler) RunOnce(ctx context.Context) time.Time {
 			s.mu.Unlock()
 			continue
 		}
-		// Skip re-querying if we already know the active window hasn't reached nextAutoWarmupAt yet
+		// Skip re-querying if we already know the next scheduled reset hasn't arrived yet
 		// and we checked recently.
 		curNow := s.now()
-		if st.hasQuota && st.windowActive && !st.nextAutoWarmupAt.IsZero() && curNow.Before(st.nextAutoWarmupAt) && curNow.Sub(st.lastCheckedAt) < scanInterval {
+		if st.hasQuota && !st.nextAutoWarmupAt.IsZero() && curNow.Before(st.nextAutoWarmupAt) && curNow.Sub(st.lastCheckedAt) < scanInterval {
 			if st.nextAutoWarmupAt.Before(nextWake) {
 				nextWake = st.nextAutoWarmupAt
 			}
@@ -516,37 +533,34 @@ func (s *Scheduler) RunOnce(ctx context.Context) time.Time {
 			continue
 		}
 
-		if snap.WindowActive(checkTime) {
-			resetAt := time.Unix(snap.PrimaryWindow.ResetAt, 0).Add(delay)
-			if resetAt.Before(nextWake) {
-				nextWake = resetAt
-			}
-			continue
-		}
+		fiveHour, weekly := snap.NormalizedWindows()
+		active5h := IsWindowActive(fiveHour, checkTime)
+		activeWeekly := IsWindowActive(weekly, checkTime)
 
-		if !snap.NeedsWarmup(checkTime) || !snap.EligibleForWarmup(f) {
-			continue
-		}
-
-		// Hard cooldown guard (>= 4h30m since last successful auto-warmup).
 		s.mu.Lock()
 		st = s.getOrCreateStateLocked(idx)
-		if !st.lastAutoWarmupAt.IsZero() && st.lastAutoWarmupOK && checkTime.Sub(st.lastAutoWarmupAt) < autoWarmupHardCooldown {
-			earliest := st.lastAutoWarmupAt.Add(autoWarmupHardCooldown)
-			if earliest.Before(nextWake) {
-				nextWake = earliest
-			}
-			s.mu.Unlock()
-			continue
-		}
-		if !st.backoffUntil.IsZero() && checkTime.Before(st.backoffUntil) {
-			if st.backoffUntil.Before(nextWake) {
-				nextWake = st.backoffUntil
-			}
-			s.mu.Unlock()
-			continue
+		has5h := fiveHour != nil || st.seenFiveHourWindow
+		hasWeekly := weekly != nil || st.seenWeeklyWindow
+
+		need5h := ((has5h && !active5h) || (!has5h && !hasWeekly)) &&
+			(st.last5hWarmupAt.IsZero() || checkTime.Sub(st.last5hWarmupAt) >= autoWarmup5hHardCooldown)
+		needWeekly := (hasWeekly && !activeWeekly) &&
+			(st.lastWeeklyWarmupAt.IsZero() || checkTime.Sub(st.lastWeeklyWarmupAt) >= autoWarmupWeeklyHardCooldown)
+
+		eligible := snap.EligibleForWarmup(f)
+		inBackoff := !st.backoffUntil.IsZero() && checkTime.Before(st.backoffUntil)
+		scheduledNext := st.nextAutoWarmupAt
+		if inBackoff && st.backoffUntil.Before(nextWake) {
+			nextWake = st.backoffUntil
 		}
 		s.mu.Unlock()
+
+		if !eligible || (!need5h && !needWeekly) || inBackoff {
+			if !scheduledNext.IsZero() && scheduledNext.After(checkTime) && scheduledNext.Before(nextWake) {
+				nextWake = scheduledNext
+			}
+			continue
+		}
 
 		if s.triggerFn == nil {
 			continue
@@ -564,7 +578,17 @@ func (s *Scheduler) RunOnce(ctx context.Context) time.Time {
 		if resp.OK {
 			st.consecutiveErrors = 0
 			st.backoffUntil = time.Time{}
-			provisionalNext := afterTrigger.Add(defaultWindowDuration + delay)
+			if need5h {
+				st.last5hWarmupAt = afterTrigger
+			}
+			if needWeekly {
+				st.lastWeeklyWarmupAt = afterTrigger
+			}
+			provisionalDur := defaultWindowDuration
+			if !has5h && hasWeekly {
+				provisionalDur = defaultWeeklyWindowDuration
+			}
+			provisionalNext := afterTrigger.Add(provisionalDur + delay)
 			st.nextAutoWarmupAt = provisionalNext
 			if provisionalNext.Before(nextWake) {
 				nextWake = provisionalNext
@@ -578,7 +602,7 @@ func (s *Scheduler) RunOnce(ctx context.Context) time.Time {
 		}
 		s.mu.Unlock()
 
-		// Re-query usage once shortly after a successful auto-warmup so the card reflects the exact new reset_at.
+		// Re-query usage once shortly after a successful auto-warmup so the card reflects the exact new reset times.
 		if resp.OK {
 			if postDelay > 0 && !sleepCtx(ctx, postDelay) {
 				return nextWake
@@ -586,12 +610,11 @@ func (s *Scheduler) RunOnce(ctx context.Context) time.Time {
 			if postSnap, errPost := s.usageFetcher(idx, userAgent, timeout); errPost == nil {
 				postTime := s.now()
 				s.recordUsageResult(idx, postSnap, nil, postTime, delay)
-				if postSnap.WindowActive(postTime) {
-					resetAt := time.Unix(postSnap.PrimaryWindow.ResetAt, 0).Add(delay)
-					if resetAt.Before(nextWake) {
-						nextWake = resetAt
-					}
+				s.mu.Lock()
+				if postNext := s.getOrCreateStateLocked(idx).nextAutoWarmupAt; !postNext.IsZero() && postNext.After(postTime) && postNext.Before(nextWake) {
+					nextWake = postNext
 				}
+				s.mu.Unlock()
 			}
 		}
 	}
@@ -616,39 +639,95 @@ func (s *Scheduler) recordUsageResult(authIndex string, snap *WhamUsageSnapshot,
 		return
 	}
 
+	fiveHour, weekly := snap.NormalizedWindows()
+
 	st.notOAuth = false
 	st.hasQuota = true
 	st.checkError = ""
 	st.allowed = snap.Allowed
 	st.limitReached = snap.LimitReached
-	st.windowActive = snap.WindowActive(now)
 
-	if snap.PrimaryWindow != nil {
-		st.primaryUsedPercent = snap.PrimaryWindow.UsedPercent
-		if snap.PrimaryWindow.ResetAt > 0 {
-			st.primaryResetAt = time.Unix(snap.PrimaryWindow.ResetAt, 0)
+	if fiveHour != nil {
+		st.seenFiveHourWindow = true
+		st.hasPrimaryWindow = true
+		st.windowActive = IsWindowActive(fiveHour, now)
+		st.primaryUsedPercent = fiveHour.UsedPercent
+		if fiveHour.ResetAt > 0 {
+			st.primaryResetAt = time.Unix(fiveHour.ResetAt, 0)
 		} else {
 			st.primaryResetAt = time.Time{}
 		}
 	} else {
+		st.hasPrimaryWindow = st.seenFiveHourWindow
+		st.windowActive = false
 		st.primaryUsedPercent = 0
 		st.primaryResetAt = time.Time{}
 	}
 
-	if snap.SecondaryWindow != nil {
-		st.secondaryUsedPct = snap.SecondaryWindow.UsedPercent
-		if snap.SecondaryWindow.ResetAt > 0 {
-			st.secondaryResetAt = time.Unix(snap.SecondaryWindow.ResetAt, 0)
+	if weekly != nil {
+		st.seenWeeklyWindow = true
+		st.hasSecondaryWindow = true
+		st.secondaryWindowActive = IsWindowActive(weekly, now)
+		st.secondaryUsedPct = weekly.UsedPercent
+		if weekly.ResetAt > 0 {
+			st.secondaryResetAt = time.Unix(weekly.ResetAt, 0)
 		} else {
 			st.secondaryResetAt = time.Time{}
 		}
 	} else {
+		st.hasSecondaryWindow = st.seenWeeklyWindow
+		st.secondaryWindowActive = false
 		st.secondaryUsedPct = 0
 		st.secondaryResetAt = time.Time{}
 	}
 
-	if st.windowActive && !st.primaryResetAt.IsZero() {
-		st.nextAutoWarmupAt = st.primaryResetAt.Add(delay)
+	st.nextAutoWarmupAt = computeNextFromState(st, delay)
+}
+
+// computeNextFromState computes the next scheduled warmup timestamp across all 4 exhaustion cases:
+//  1. Neither exhausted: min(active5h ? 5hReset+delay, activeWeekly ? weeklyReset+delay)
+//  2. Only 5h exhausted: 5hReset + delay (wait for 5h refresh so one request warms both)
+//  3. Only weekly exhausted: weeklyReset + delay (never fire 429s at 5h reset while weekly is 100%)
+//  4. Both exhausted: max(5hReset, weeklyReset) + delay
+func computeNextFromState(st *accountScheduleState, delay time.Duration) time.Time {
+	exhausted5h := st.hasPrimaryWindow && st.primaryUsedPercent >= 100
+	exhaustedWeekly := st.hasSecondaryWindow && st.secondaryUsedPct >= 100
+
+	var reset5h, resetWeekly time.Time
+	if !st.primaryResetAt.IsZero() {
+		reset5h = st.primaryResetAt.Add(delay)
+	}
+	if !st.secondaryResetAt.IsZero() {
+		resetWeekly = st.secondaryResetAt.Add(delay)
+	}
+
+	switch {
+	case exhausted5h && exhaustedWeekly:
+		if reset5h.IsZero() {
+			return resetWeekly
+		}
+		if resetWeekly.IsZero() || reset5h.After(resetWeekly) {
+			return reset5h
+		}
+		return resetWeekly
+	case exhausted5h:
+		if !reset5h.IsZero() {
+			return reset5h
+		}
+		return resetWeekly
+	case exhaustedWeekly:
+		return resetWeekly
+	default:
+		var best time.Time
+		if st.windowActive && !reset5h.IsZero() {
+			best = reset5h
+		}
+		if st.secondaryWindowActive && !resetWeekly.IsZero() {
+			if best.IsZero() || resetWeekly.Before(best) {
+				best = resetWeekly
+			}
+		}
+		return best
 	}
 }
 

@@ -17,8 +17,9 @@ import (
 const (
 	WhamUsageURL = "https://chatgpt.com/backend-api/wham/usage"
 
-	windowActiveMarginSeconds = 10
-	maxUsageResponseBytes     = 512 << 10 // 512 KiB
+	windowActiveMarginSeconds    = 10
+	weeklyWindowThresholdSeconds = 86400
+	maxUsageResponseBytes        = 512 << 10 // 512 KiB
 )
 
 // ErrNotOAuth indicates an auth entry has no OAuth access_token (e.g. an API-key entry).
@@ -59,21 +60,58 @@ type WhamUsageSnapshot struct {
 	SecondaryWindow *WhamWindow
 }
 
-// WindowActive reports whether the 5h window is currently active.
+// IsWindowActive reports whether a quota window (5h or weekly) is currently active.
 // A single warmup uses <1% so used_percent often stays 0 while the window IS active;
 // therefore we check reset_at > now AND reset_after_seconds < limit_window_seconds - 10.
-func (s *WhamUsageSnapshot) WindowActive(now time.Time) bool {
-	if s == nil || s.PrimaryWindow == nil {
+func IsWindowActive(w *WhamWindow, now time.Time) bool {
+	if w == nil || w.ResetAt <= now.Unix() {
 		return false
 	}
-	pw := s.PrimaryWindow
-	if pw.ResetAt <= now.Unix() {
-		return false
-	}
-	if pw.LimitWindowSeconds > windowActiveMarginSeconds && pw.ResetAfterSeconds >= pw.LimitWindowSeconds-windowActiveMarginSeconds {
+	if w.LimitWindowSeconds > windowActiveMarginSeconds && w.ResetAfterSeconds >= w.LimitWindowSeconds-windowActiveMarginSeconds {
 		return false
 	}
 	return true
+}
+
+// NormalizedWindows classifies primary_window and secondary_window into (fiveHour, weekly)
+// using limit_window_seconds (>= 86400s => weekly, 0 < s < 86400 => 5h).
+// This handles weekly-only plans where OpenAI puts the 7-day window in primary_window.
+func (s *WhamUsageSnapshot) NormalizedWindows() (fiveHour *WhamWindow, weekly *WhamWindow) {
+	if s == nil {
+		return nil, nil
+	}
+	classify := func(w *WhamWindow, isPrimary bool) {
+		if w == nil {
+			return
+		}
+		switch {
+		case w.LimitWindowSeconds >= weeklyWindowThresholdSeconds:
+			if weekly == nil {
+				weekly = w
+			}
+		case w.LimitWindowSeconds > 0:
+			if fiveHour == nil {
+				fiveHour = w
+			}
+		default:
+			if isPrimary {
+				if fiveHour == nil {
+					fiveHour = w
+				}
+			} else if weekly == nil {
+				weekly = w
+			}
+		}
+	}
+	classify(s.PrimaryWindow, true)
+	classify(s.SecondaryWindow, false)
+	return fiveHour, weekly
+}
+
+// WindowActive reports whether the 5h window is currently active.
+func (s *WhamUsageSnapshot) WindowActive(now time.Time) bool {
+	fiveHour, _ := s.NormalizedWindows()
+	return IsWindowActive(fiveHour, now)
 }
 
 // NeedsWarmup reports whether the 5h window is idle/just-reset and ready to be activated.
@@ -92,7 +130,11 @@ func (s *WhamUsageSnapshot) EligibleForWarmup(auth abi.HostAuthFileEntry) bool {
 	if !s.Allowed || s.LimitReached {
 		return false
 	}
-	if s.SecondaryWindow != nil && s.SecondaryWindow.UsedPercent >= 100 {
+	fiveHour, weekly := s.NormalizedWindows()
+	if fiveHour != nil && fiveHour.UsedPercent >= 100 {
+		return false
+	}
+	if weekly != nil && weekly.UsedPercent >= 100 {
 		return false
 	}
 	return true
@@ -247,12 +289,16 @@ func parseWhamUsageJSON(raw []byte) (*WhamUsageSnapshot, error) {
 	if payload.RateLimit == nil {
 		return nil, errors.New("wham/usage response missing rate_limit")
 	}
-	return &WhamUsageSnapshot{
+	rawSnap := &WhamUsageSnapshot{
 		Allowed:         payload.RateLimit.Allowed,
 		LimitReached:    payload.RateLimit.LimitReached,
 		PrimaryWindow:   payload.RateLimit.PrimaryWindow,
 		SecondaryWindow: payload.RateLimit.SecondaryWindow,
-	}, nil
+	}
+	fiveHour, weekly := rawSnap.NormalizedWindows()
+	rawSnap.PrimaryWindow = fiveHour
+	rawSnap.SecondaryWindow = weekly
+	return rawSnap, nil
 }
 
 func extractAccountIDFromJWT(idToken string) string {
