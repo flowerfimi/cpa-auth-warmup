@@ -122,9 +122,39 @@ func (s *WhamUsageSnapshot) NeedsWarmup(now time.Time) bool {
 	return !s.WindowActive(now)
 }
 
-// EligibleForWarmup checks account and quota safety guards before auto-warming.
+// ParseNextRetryAfter parses a HostAuthFileEntry's next_retry_after timestamp.
+func ParseNextRetryAfter(f abi.HostAuthFileEntry) (time.Time, bool) {
+	raw := strings.TrimSpace(f.NextRetryAfter)
+	if raw == "" {
+		return time.Time{}, false
+	}
+	if t, err := time.Parse(time.RFC3339Nano, raw); err == nil {
+		return t, true
+	}
+	if t, err := time.Parse(time.RFC3339, raw); err == nil {
+		return t, true
+	}
+	return time.Time{}, false
+}
+
+// IsEffectivelyUnavailable reports whether an auth entry is currently in an active cooldown.
+// CPA's host.auth.list returns raw un-normalized unavailable=true even after next_retry_after
+// has expired; when next_retry_after <= now, the auth is no longer unavailable.
+func IsEffectivelyUnavailable(f abi.HostAuthFileEntry, now time.Time) bool {
+	if !f.Unavailable {
+		return false
+	}
+	if retryAt, ok := ParseNextRetryAfter(f); ok && !retryAt.After(now) {
+		return false
+	}
+	return true
+}
+
+// EligibleForWarmup checks account and live upstream quota safety guards before auto-warming.
+// Note: when wham/usage confirms allowed && !limit_reached and neither window is exhausted,
+// CPA's stale in-memory auth.Unavailable flag does not block eligibility (we reset cooldown before triggering).
 func (s *WhamUsageSnapshot) EligibleForWarmup(auth abi.HostAuthFileEntry) bool {
-	if s == nil || !IsCodexAuth(auth) || auth.Disabled || auth.Unavailable {
+	if s == nil || !IsCodexAuth(auth) || auth.Disabled {
 		return false
 	}
 	if !s.Allowed || s.LimitReached {

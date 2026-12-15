@@ -35,10 +35,11 @@ const (
 	maxReplyPreviewRunes   = 180
 )
 
-// HostAuthClient abstracts CPA's host.auth.list and host.auth.models callbacks.
+// HostAuthClient abstracts CPA's host.auth.list, host.auth.models, and host.routing.reset_cooldown callbacks.
 type HostAuthClient interface {
 	ListAuthFiles() ([]abi.HostAuthFileEntry, error)
 	ListAuthModels() ([]abi.HostAuthModelsEntry, error)
+	ResetCooldown(authIndex string) error
 }
 
 // AuthItem matches the REST contract shared with the frontend UI.
@@ -61,6 +62,7 @@ type AuthsResponse struct {
 	DefaultModel           string            `json:"default_model"`
 	DefaultReasoningEffort string            `json:"default_reasoning_effort"`
 	Prompt                 string            `json:"prompt"`
+	QuotaRefreshing        bool              `json:"quota_refreshing"`
 	AutoWarmup             *AutoWarmupStatus `json:"auto_warmup,omitempty"`
 	Auths                  []AuthItem        `json:"auths"`
 }
@@ -253,24 +255,44 @@ func (h *Handler) handleListAuths() abi.ManagementResponse {
 	}
 
 	sched := h.getScheduler()
+	quotaRefreshing := false
 	if sched != nil {
-		sched.EnsureFreshQuotas(codexFiles)
+		quotaRefreshing = sched.RefreshQuotasAsync(codexFiles)
 	}
 
+	now := time.Now()
 	auths := make([]AuthItem, 0, len(codexFiles))
 	for _, f := range codexFiles {
 		authIndex := authIndexOf(f)
 		name := firstNonEmpty(f.Name, f.Label, f.Email, f.ID, authIndex)
 		provider := firstNonEmpty(f.Provider, f.Type)
+
+		var quota *QuotaStatus
+		if sched != nil {
+			quota = sched.QuotaFor(authIndex)
+		}
+
+		effUnavailable := IsEffectivelyUnavailable(f, now)
+		if effUnavailable && quotaShowsAvailable(quota) {
+			effUnavailable = false
+		}
+
 		status := strings.TrimSpace(f.Status)
 		if status == "" {
 			if f.Disabled {
 				status = "disabled"
-			} else if f.Unavailable {
+			} else if effUnavailable {
 				status = "unavailable"
 			} else {
 				status = "active"
 			}
+		} else if f.Unavailable && !effUnavailable && strings.EqualFold(status, "error") {
+			status = "active"
+		}
+
+		nextRetryAfter := strings.TrimSpace(f.NextRetryAfter)
+		if !effUnavailable {
+			nextRetryAfter = ""
 		}
 
 		models := modelsByAuthIndex[authIndex]
@@ -281,11 +303,6 @@ func (h *Handler) handleListAuths() abi.ManagementResponse {
 			models = []string{}
 		}
 
-		var quota *QuotaStatus
-		if sched != nil {
-			quota = sched.QuotaFor(authIndex)
-		}
-
 		auths = append(auths, AuthItem{
 			AuthIndex:      authIndex,
 			Name:           name,
@@ -293,9 +310,9 @@ func (h *Handler) handleListAuths() abi.ManagementResponse {
 			Email:          strings.TrimSpace(f.Email),
 			Status:         status,
 			Disabled:       f.Disabled,
-			Unavailable:    f.Unavailable,
+			Unavailable:    effUnavailable,
 			StatusMessage:  strings.TrimSpace(f.StatusMessage),
-			NextRetryAfter: strings.TrimSpace(f.NextRetryAfter),
+			NextRetryAfter: nextRetryAfter,
 			Models:         models,
 			Quota:          quota,
 		})
@@ -322,6 +339,7 @@ func (h *Handler) handleListAuths() abi.ManagementResponse {
 		DefaultModel:           cfg.DefaultModel,
 		DefaultReasoningEffort: cfg.DefaultReasoningEffort,
 		Prompt:                 promptDefault,
+		QuotaRefreshing:        quotaRefreshing,
 		AutoWarmup:             autoStatus,
 		Auths:                  auths,
 	})
@@ -423,7 +441,13 @@ func (h *Handler) Trigger(authIndex, model, reasoningEffort, prompt string) Trig
 				Error:      "auth disabled",
 			}
 		}
-		if targetAuth.Unavailable {
+		effUnavailable := IsEffectivelyUnavailable(*targetAuth, time.Now())
+		if effUnavailable {
+			if sched := h.getScheduler(); sched != nil && quotaShowsAvailable(sched.QuotaFor(authIndex)) {
+				effUnavailable = false
+			}
+		}
+		if effUnavailable {
 			return TriggerResponse{
 				OK:         false,
 				StatusCode: http.StatusServiceUnavailable,
@@ -431,6 +455,10 @@ func (h *Handler) Trigger(authIndex, model, reasoningEffort, prompt string) Trig
 				AuthIndex:  authIndex,
 				Error:      formatAuthUnavailableError(targetAuth),
 			}
+		}
+		// Clear CPA's stale in-memory cooldown so CPA's router selects this credential cleanly.
+		if targetAuth.Unavailable && h.host != nil {
+			_ = h.host.ResetCooldown(authIndex)
 		}
 	}
 
@@ -660,6 +688,22 @@ func parseErrorStatusMessage(raw string) (errType, errMsg string) {
 func isUsageLimitReached(errType, raw string) bool {
 	return strings.EqualFold(errType, "usage_limit_reached") ||
 		strings.Contains(strings.ToLower(raw), "usage_limit_reached")
+}
+
+func quotaShowsAvailable(q *QuotaStatus) bool {
+	if q == nil || q.LastCheckedAt == "" || q.CheckError != "" {
+		return false
+	}
+	if !q.Allowed || q.LimitReached {
+		return false
+	}
+	if q.HasPrimaryWindow && q.PrimaryUsedPercent >= 100 {
+		return false
+	}
+	if q.HasSecondaryWindow && q.SecondaryUsedPercent >= 100 {
+		return false
+	}
+	return true
 }
 
 func formatShortResetTime(raw string) string {

@@ -26,10 +26,11 @@ const (
 	MethodRequestInterceptBefore = "request.intercept_before"
 	MethodRequestInterceptAfter  = "request.intercept_after"
 
-	MethodHostAuthList   = "host.auth.list"
-	MethodHostAuthGet    = "host.auth.get"
-	MethodHostAuthModels = "host.auth.models"
-	MethodHostHTTPDo     = "host.http.do"
+	MethodHostAuthList             = "host.auth.list"
+	MethodHostAuthGet              = "host.auth.get"
+	MethodHostAuthModels           = "host.auth.models"
+	MethodHostHTTPDo               = "host.http.do"
+	MethodHostRoutingResetCooldown = "host.routing.reset_cooldown"
 )
 
 // Envelope is the top-level JSON wire wrapper exchanged across the C ABI.
@@ -229,4 +230,15 @@ type HostHTTPDoResponse struct {
 	StatusCode int
 	Headers    http.Header
 	Body       []byte
+}
+
+// HostRoutingResetCooldownRequest is passed to host.routing.reset_cooldown.
+type HostRoutingResetCooldownRequest struct {
+	AuthIndex string `json:"auth_index"`
+}
+
+// HostRoutingResetCooldownResponse is returned by host.routing.reset_cooldown.
+type HostRoutingResetCooldownResponse struct {
+	AuthIndex string   `json:"auth_index"`
+	Models    []string `json:"models,omitempty"`
 }

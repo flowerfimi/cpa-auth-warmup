@@ -112,6 +112,11 @@ func (cgoHostAuthClient) DoHostHTTP(req abi.HostHTTPDoRequest) (abi.HostHTTPDoRe
 	return resp, nil
 }
 
+func (cgoHostAuthClient) ResetCooldown(authIndex string) error {
+	var resp abi.HostRoutingResetCooldownResponse
+	return callHostJSON(abi.MethodHostRoutingResetCooldown, abi.HostRoutingResetCooldownRequest{AuthIndex: authIndex}, &resp)
+}
+
 var (
 	runtimeOnce sync.Once
 	nonceStore  *warmup.NonceStore

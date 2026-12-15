@@ -834,6 +834,27 @@
       color: var(--danger);
     }
 
+    .quota-placeholder {
+      min-height: 76px;
+      border-radius: 10px;
+      padding: 11px 12px;
+      background: #f8fafc;
+      border: 1px dashed #e2e8f0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      font-family: var(--font-sans);
+      font-size: 12px;
+      color: var(--text-muted);
+    }
+
+    .quota-placeholder .spinner {
+      width: 12px;
+      height: 12px;
+      border-width: 1.75px;
+    }
+
     /* Inline result */
     .result-box {
       border-radius: var(--radius-md);
@@ -1157,6 +1178,8 @@
       const STORAGE_MGMT_KEY = 'cpa_auth_warmup_management_key';
       const CUSTOM_MODEL_VALUE = '__custom__';
       const VALID_EFFORTS = new Set(['low', 'medium', 'high', 'auto']);
+      const QUOTA_POLL_INTERVAL_MS = 1200;
+      const QUOTA_POLL_MAX_RETRIES = 15;
 
       const COMMON_CPA_KEY_NAMES = [
         STORAGE_MGMT_KEY,
@@ -1200,6 +1223,9 @@
         autoWarmupUpdating: false,
         scheduleSaving: false,
         autoRefreshTimer: null,
+        quotaRefreshing: false,
+        quotaPollTimer: null,
+        quotaPollCount: 0,
         loadingList: false,
         batchRunning: false,
         batchCompleted: 0,
@@ -1738,6 +1764,41 @@
         return box;
       }
 
+      function renderQuotaPlaceholder() {
+        const box = document.createElement('div');
+        box.className = 'quota-placeholder';
+
+        const spinner = document.createElement('span');
+        spinner.className = 'spinner';
+        spinner.setAttribute('aria-hidden', 'true');
+        box.appendChild(spinner);
+
+        const text = document.createElement('span');
+        text.textContent = '正在获取 5h / 周限额...';
+        box.appendChild(text);
+
+        return box;
+      }
+
+      function clearQuotaPoll() {
+        if (state.quotaPollTimer) {
+          clearTimeout(state.quotaPollTimer);
+          state.quotaPollTimer = null;
+        }
+      }
+
+      function scheduleQuotaPoll() {
+        clearQuotaPoll();
+        if (!state.quotaRefreshing || state.quotaPollCount >= QUOTA_POLL_MAX_RETRIES) {
+          return;
+        }
+        state.quotaPollCount += 1;
+        state.quotaPollTimer = setTimeout(() => {
+          state.quotaPollTimer = null;
+          loadAuths({ silent: true });
+        }, QUOTA_POLL_INTERVAL_MS);
+      }
+
       function updateStatusStrip() {
         if (state.loadingList && state.auths.length === 0) {
           el.statusCounts.textContent = '正在加载认证列表...';
@@ -1750,6 +1811,9 @@
         let summary = '共 ' + total + ' 个认证文件 · 已启用 ' + enabledCount + ' · 已禁用 ' + disabledCount;
         if (unavailableCount > 0) {
           summary += ' · 冷却/不可用 ' + unavailableCount;
+        }
+        if (state.quotaRefreshing) {
+          summary += ' · 正在刷新额度...';
         }
         el.statusCounts.textContent = summary;
       }
@@ -1882,6 +1946,8 @@
         // Quota & auto-warmup info
         if (auth.quota && typeof auth.quota === 'object') {
           card.appendChild(renderQuotaBox(auth.quota));
+        } else if (state.quotaRefreshing && !isDisabled) {
+          card.appendChild(renderQuotaPlaceholder());
         }
 
         // Action button
@@ -1969,11 +2035,16 @@
         }
       }
 
-      async function loadAuths() {
-        state.loadingList = true;
-        el.refreshBtn.disabled = true;
-        showBanner('');
-        renderAuthList();
+      async function loadAuths(options) {
+        const silent = Boolean(options && options.silent);
+        clearQuotaPoll();
+        if (!silent) {
+          state.quotaPollCount = 0;
+          state.loadingList = true;
+          el.refreshBtn.disabled = true;
+          showBanner('');
+          renderAuthList();
+        }
 
         try {
           const resp = await fetch(API_AUTHS, {
@@ -1984,15 +2055,21 @@
           const data = await parseJsonSafely(resp);
 
           if (resp.status === 401 || resp.status === 403) {
-            state.auths = [];
-            setKeyDrawerOpen(true, '管理接口鉴权失败（HTTP ' + resp.status + '），请输入有效的 Management Key 后重试。', true);
-            showBanner('鉴权失败（HTTP ' + resp.status + '）：请配置有效的管理密钥。');
+            state.quotaRefreshing = false;
+            if (!silent) {
+              state.auths = [];
+              setKeyDrawerOpen(true, '管理接口鉴权失败（HTTP ' + resp.status + '），请输入有效的 Management Key 后重试。', true);
+              showBanner('鉴权失败（HTTP ' + resp.status + '）：请配置有效的管理密钥。');
+            }
             return;
           }
 
           if (!resp.ok) {
-            const errMsg = (data && (data.error || data.message || data._rawText)) || ('HTTP ' + resp.status);
-            showBanner('加载认证列表失败：' + errMsg);
+            state.quotaRefreshing = false;
+            if (!silent) {
+              const errMsg = (data && (data.error || data.message || data._rawText)) || ('HTTP ' + resp.status);
+              showBanner('加载认证列表失败：' + errMsg);
+            }
             return;
           }
 
@@ -2033,14 +2110,26 @@
             updateScheduleControls();
           }
 
+          state.quotaRefreshing = Boolean(data && data.quota_refreshing);
           state.auths = (data && Array.isArray(data.auths)) ? data.auths : [];
           updateModelDatalist();
           el.lastUpdated.textContent = '上次刷新：' + formatTime(new Date());
+
+          if (state.quotaRefreshing) {
+            scheduleQuotaPoll();
+          } else {
+            state.quotaPollCount = 0;
+          }
         } catch (err) {
-          showBanner('网络请求异常：' + (err && err.message ? err.message : String(err)));
+          state.quotaRefreshing = false;
+          if (!silent) {
+            showBanner('网络请求异常：' + (err && err.message ? err.message : String(err)));
+          }
         } finally {
-          state.loadingList = false;
-          el.refreshBtn.disabled = false;
+          if (!silent) {
+            state.loadingList = false;
+            el.refreshBtn.disabled = false;
+          }
           renderAuthList();
         }
       }
@@ -2444,6 +2533,10 @@
         el.keyInput.value = '';
         safeStorageRemove(window.localStorage, STORAGE_MGMT_KEY);
         updateKeyIndicator();
+      });
+
+      window.addEventListener('beforeunload', () => {
+        clearQuotaPoll();
       });
 
       // Bootstrap

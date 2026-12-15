@@ -16,6 +16,8 @@ const (
 	defaultWindowDuration        = 5 * time.Hour
 	defaultWeeklyWindowDuration  = 7 * 24 * time.Hour
 	quotaCacheTTL                = 60 * time.Second
+	usageFetchTimeout            = 12 * time.Second
+	maxConcurrentQuotaFetches    = 4
 	defaultScanStagger           = 300 * time.Millisecond
 	defaultPostWarmupDelay       = 3 * time.Second
 	defaultPostManualDelay       = 2 * time.Second
@@ -97,6 +99,8 @@ type Scheduler struct {
 	scanInterval           time.Duration
 	lastScanAt             time.Time
 	states                 map[string]*accountScheduleState
+	refreshing             map[string]bool
+	quotaSem               chan struct{}
 	authClient             HostAuthClient
 	usageFetcher           UsageFetcherFunc
 	triggerFn              TriggerFunc
@@ -128,6 +132,8 @@ func NewScheduler(cfg Config, authClient HostAuthClient, usageClient HostUsageCl
 		delaySeconds:           cfg.AutoWarmupDelaySeconds,
 		scanInterval:           time.Duration(cfg.AutoWarmupScanMinutes) * time.Minute,
 		states:                 make(map[string]*accountScheduleState),
+		refreshing:             make(map[string]bool),
+		quotaSem:               make(chan struct{}, maxConcurrentQuotaFetches),
 		authClient:             authClient,
 		usageFetcher:           fetcher,
 		triggerFn:              triggerFn,
@@ -293,8 +299,79 @@ func (s *Scheduler) QuotaFor(authIndex string) *QuotaStatus {
 	return out
 }
 
-// EnsureFreshQuotas populates cached quota snapshots for enabled Codex OAuth auths
-// (used by GET /auths so cards display 5h & weekly reset times even when auto-warmup is off).
+// RefreshQuotasAsync launches non-blocking, deduplicated, bounded-concurrency quota refreshes
+// for enabled Codex OAuth auths whose cache is missing or older than quotaCacheTTL.
+// Returns true if any refresh is currently in-flight.
+func (s *Scheduler) RefreshQuotasAsync(auths []abi.HostAuthFileEntry) bool {
+	if s == nil || s.usageFetcher == nil {
+		return false
+	}
+	now := s.now()
+
+	s.mu.Lock()
+	if s.stopped {
+		s.mu.Unlock()
+		return false
+	}
+	userAgent := s.cfg.UserAgent
+	timeout := effectiveUsageTimeout(s.cfg.Timeout())
+	delay := time.Duration(s.delaySeconds) * time.Second
+
+	var toFetch []string
+	for _, f := range auths {
+		if !IsCodexAuth(f) || f.Disabled {
+			continue
+		}
+		idx := authIndexOf(f)
+		if idx == "" {
+			continue
+		}
+		if s.refreshing[idx] {
+			continue
+		}
+		st := s.states[idx]
+		if st != nil && st.notOAuth {
+			continue
+		}
+		if st != nil && !st.lastCheckedAt.IsZero() && now.Sub(st.lastCheckedAt) < quotaCacheTTL {
+			continue
+		}
+		s.refreshing[idx] = true
+		s.wg.Add(1)
+		toFetch = append(toFetch, idx)
+	}
+	anyRefreshing := len(s.refreshing) > 0
+	s.mu.Unlock()
+
+	for _, idx := range toFetch {
+		authIdx := idx
+		go func() {
+			defer s.wg.Done()
+			defer func() {
+				s.mu.Lock()
+				delete(s.refreshing, authIdx)
+				s.mu.Unlock()
+			}()
+
+			s.quotaSem <- struct{}{}
+			defer func() { <-s.quotaSem }()
+
+			s.mu.Lock()
+			stopped := s.stopped
+			s.mu.Unlock()
+			if stopped {
+				return
+			}
+
+			snap, err := s.usageFetcher(authIdx, userAgent, timeout)
+			s.recordUsageResult(authIdx, snap, err, s.now(), delay)
+		}()
+	}
+
+	return anyRefreshing
+}
+
+// EnsureFreshQuotas synchronously populates cached quota snapshots for enabled Codex OAuth auths.
 func (s *Scheduler) EnsureFreshQuotas(auths []abi.HostAuthFileEntry) {
 	if s == nil || s.usageFetcher == nil {
 		return
@@ -302,7 +379,7 @@ func (s *Scheduler) EnsureFreshQuotas(auths []abi.HostAuthFileEntry) {
 	now := s.now()
 	s.mu.Lock()
 	userAgent := s.cfg.UserAgent
-	timeout := s.cfg.Timeout()
+	timeout := effectiveUsageTimeout(s.cfg.Timeout())
 	delay := time.Duration(s.delaySeconds) * time.Second
 	var toFetch []abi.HostAuthFileEntry
 	for _, f := range auths {
@@ -450,7 +527,7 @@ func (s *Scheduler) RunOnce(ctx context.Context) time.Time {
 	delay := time.Duration(s.delaySeconds) * time.Second
 	scanInterval := s.scanInterval
 	userAgent := s.cfg.UserAgent
-	timeout := s.cfg.Timeout()
+	timeout := effectiveUsageTimeout(s.cfg.Timeout())
 	stagger := s.stagger
 	postDelay := s.postWarmupRefreshDelay
 	s.lastScanAt = now
@@ -474,7 +551,7 @@ func (s *Scheduler) RunOnce(ctx context.Context) time.Time {
 		if ctx.Err() != nil {
 			return nextWake
 		}
-		if !IsCodexAuth(f) || f.Disabled || f.Unavailable {
+		if !IsCodexAuth(f) || f.Disabled {
 			continue
 		}
 		idx := authIndexOf(f)
@@ -559,11 +636,33 @@ func (s *Scheduler) RunOnce(ctx context.Context) time.Time {
 			if !scheduledNext.IsZero() && scheduledNext.After(checkTime) && scheduledNext.Before(nextWake) {
 				nextWake = scheduledNext
 			}
+			// If CPA still has a future cooldown retry timestamp, wake right after it expires
+			// instead of sleeping for the entire scanInterval (e.g. 60m).
+			if IsEffectivelyUnavailable(f, checkTime) {
+				if retryAt, ok := ParseNextRetryAfter(f); ok && retryAt.After(checkTime) {
+					wakeAt := retryAt.Add(delay)
+					if wakeAt.Before(nextWake) {
+						nextWake = wakeAt
+					}
+					s.mu.Lock()
+					curSt := s.getOrCreateStateLocked(idx)
+					exhaustedWeekly := curSt.hasSecondaryWindow && curSt.secondaryUsedPct >= 100
+					if !exhaustedWeekly && (curSt.nextAutoWarmupAt.IsZero() || wakeAt.Before(curSt.nextAutoWarmupAt)) {
+						curSt.nextAutoWarmupAt = wakeAt
+					}
+					s.mu.Unlock()
+				}
+			}
 			continue
 		}
 
 		if s.triggerFn == nil {
 			continue
+		}
+
+		// Clear CPA's stale in-memory cooldown state before triggering if raw f.Unavailable is true.
+		if f.Unavailable && s.authClient != nil {
+			_ = s.authClient.ResetCooldown(idx)
 		}
 
 		// Trigger through the exact same Handler.Trigger pipeline.
@@ -718,6 +817,15 @@ func computeNextFromState(st *accountScheduleState, delay time.Duration) time.Ti
 	case exhaustedWeekly:
 		return resetWeekly
 	default:
+		// If the account is allowed and already has an idle 5h or weekly window needing warmup,
+		// do not display a misleading far-future reset (e.g. 6-day weekly reset) as next_auto_warmup_at.
+		if st.allowed && !st.limitReached {
+			idle5h := st.hasPrimaryWindow && !st.windowActive
+			idleWeekly := st.hasSecondaryWindow && !st.secondaryWindowActive
+			if idle5h || idleWeekly {
+				return time.Time{}
+			}
+		}
 		var best time.Time
 		if st.windowActive && !reset5h.IsZero() {
 			best = reset5h
@@ -729,6 +837,13 @@ func computeNextFromState(st *accountScheduleState, delay time.Duration) time.Ti
 		}
 		return best
 	}
+}
+
+func effectiveUsageTimeout(cfgTimeout time.Duration) time.Duration {
+	if cfgTimeout <= 0 || cfgTimeout > usageFetchTimeout {
+		return usageFetchTimeout
+	}
+	return cfgTimeout
 }
 
 func (s *Scheduler) getOrCreateStateLocked(authIndex string) *accountScheduleState {

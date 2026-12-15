@@ -282,7 +282,7 @@ func TestSchedulerSafetyGuardsSkipIneligible(t *testing.T) {
 			}, nil
 		case "not-allowed":
 			return &WhamUsageSnapshot{Allowed: false}, nil
-		case "limit-reached":
+		case "limit-reached", "unavail-one":
 			return &WhamUsageSnapshot{Allowed: true, LimitReached: true}, nil
 		default:
 			return &WhamUsageSnapshot{Allowed: true}, nil
@@ -434,18 +434,29 @@ func TestHandlerAuthsPopulatesQuotaEvenWhenAutoWarmupDisabled(t *testing.T) {
 		}, nil
 	}
 	h.SetScheduler(s)
+	defer s.Stop()
 
-	resp := h.HandleManagement(abi.ManagementRequest{
-		Method: http.MethodGet,
-		Path:   "/v0/management/plugins/cpa-auth-warmup/auths",
-	})
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("expected 200, got %d", resp.StatusCode)
-	}
-
+	// Synchronous seed or wait for async refresh to complete.
 	var parsed AuthsResponse
-	if err := json.Unmarshal(resp.Body, &parsed); err != nil {
-		t.Fatalf("unmarshal failed: %v", err)
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		resp := h.HandleManagement(abi.ManagementRequest{
+			Method: http.MethodGet,
+			Path:   "/v0/management/plugins/cpa-auth-warmup/auths",
+		})
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("expected 200, got %d", resp.StatusCode)
+		}
+		if err := json.Unmarshal(resp.Body, &parsed); err != nil {
+			t.Fatalf("unmarshal failed: %v", err)
+		}
+		if !parsed.QuotaRefreshing || time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if parsed.QuotaRefreshing {
+		t.Fatal("expected quota_refreshing to clear after async fetch completes")
 	}
 	if len(parsed.Auths) != 1 || parsed.Auths[0].AuthIndex != "codex-1" {
 		t.Fatalf("expected only codex-1 in auths, got %+v", parsed.Auths)
@@ -489,11 +500,8 @@ func TestAutoWarmupRuntimeTimingUpdateAndValidation(t *testing.T) {
 	h.SetScheduler(s)
 	defer s.Stop()
 
-	// Seed cached quota via GET /auths.
-	_ = h.HandleManagement(abi.ManagementRequest{
-		Method: http.MethodGet,
-		Path:   "/v0/management/plugins/cpa-auth-warmup/auths",
-	})
+	// Seed cached quota synchronously.
+	s.EnsureFreshQuotas(authClient.files)
 
 	// Update delay_seconds=30, scan_minutes=10 and enable auto-warmup.
 	resp := h.HandleManagement(abi.ManagementRequest{
@@ -758,6 +766,253 @@ func TestSchedulerWeeklyOnlyAndDualWindowCases(t *testing.T) {
 		expectedNext := weeklyReset.Add(60 * time.Second).Format(time.RFC3339)
 		if q == nil || q.NextAutoWarmupAt != expectedNext {
 			t.Fatalf("expected NextAutoWarmupAt=%s (waiting for weekly reset), got %+v", expectedNext, q)
+		}
+	})
+}
+
+func TestStaleCooldownNormalizationResetAndAsyncRefresh(t *testing.T) {
+	t.Run("stale expired cooldown normalizes in GET /auths and resets cooldown on RunOnce", func(t *testing.T) {
+		now := time.Now()
+		expiredRetry := now.Add(-1 * time.Hour).Format(time.RFC3339)
+
+		var resetCalls int32
+		authClient := stubHostAuthClient{
+			files: []abi.HostAuthFileEntry{
+				{
+					AuthIndex:      "stale-1",
+					Name:           "c1.json",
+					Provider:       "codex",
+					Status:         "error",
+					Unavailable:    true,
+					NextRetryAfter: expiredRetry,
+				},
+			},
+			resetFn: func(authIndex string) error {
+				if authIndex == "stale-1" {
+					atomic.AddInt32(&resetCalls, 1)
+				}
+				return nil
+			},
+		}
+
+		cfg := DefaultConfig()
+		cfg.AutoWarmupEnabled = true
+		h := NewHandler(cfg, NewNonceStore(), authClient)
+
+		// GET /auths normalizes expired cooldown to unavailable=false, status="active".
+		resp := h.HandleManagement(abi.ManagementRequest{
+			Method: http.MethodGet,
+			Path:   "/v0/management/plugins/cpa-auth-warmup/auths",
+		})
+		var parsed AuthsResponse
+		if err := json.Unmarshal(resp.Body, &parsed); err != nil {
+			t.Fatalf("unmarshal failed: %v", err)
+		}
+		if len(parsed.Auths) != 1 || parsed.Auths[0].Unavailable || parsed.Auths[0].Status != "active" || parsed.Auths[0].NextRetryAfter != "" {
+			t.Fatalf("expected normalized active auth, got %+v", parsed.Auths)
+		}
+
+		// RunOnce triggers warmup and invokes ResetCooldown.
+		var triggers int32
+		s := NewScheduler(cfg, authClient, nil, func(authIndex, model, effort, prompt string) TriggerResponse {
+			atomic.AddInt32(&triggers, 1)
+			return TriggerResponse{OK: true, StatusCode: 200}
+		})
+		s.now = func() time.Time { return now }
+		s.stagger = 0
+		s.postWarmupRefreshDelay = 0
+		s.usageFetcher = func(authIndex, userAgent string, timeout time.Duration) (*WhamUsageSnapshot, error) {
+			return &WhamUsageSnapshot{
+				Allowed:       true,
+				PrimaryWindow: nil,
+			}, nil
+		}
+
+		s.RunOnce(context.Background())
+		if atomic.LoadInt32(&resetCalls) != 1 || atomic.LoadInt32(&triggers) != 1 {
+			t.Fatalf("expected 1 ResetCooldown and 1 trigger, got reset=%d triggers=%d", resetCalls, triggers)
+		}
+	})
+
+	t.Run("upstream-recovered future cooldown triggers after ResetCooldown", func(t *testing.T) {
+		now := time.Date(2026, 12, 16, 4, 47, 0, 0, time.UTC)
+		futureRetry := now.Add(25 * time.Minute).Format(time.RFC3339)
+
+		var resetCalls int32
+		authClient := stubHostAuthClient{
+			files: []abi.HostAuthFileEntry{
+				{
+					AuthIndex:      "recovered-1",
+					Name:           "c2.json",
+					Provider:       "codex",
+					Status:         "error",
+					Unavailable:    true,
+					NextRetryAfter: futureRetry,
+				},
+			},
+			resetFn: func(authIndex string) error {
+				atomic.AddInt32(&resetCalls, 1)
+				return nil
+			},
+		}
+
+		cfg := DefaultConfig()
+		cfg.AutoWarmupEnabled = true
+		var triggers int32
+		s := NewScheduler(cfg, authClient, nil, func(authIndex, model, effort, prompt string) TriggerResponse {
+			atomic.AddInt32(&triggers, 1)
+			return TriggerResponse{OK: true, StatusCode: 200}
+		})
+		s.now = func() time.Time { return now }
+		s.stagger = 0
+		s.postWarmupRefreshDelay = 0
+		s.usageFetcher = func(authIndex, userAgent string, timeout time.Duration) (*WhamUsageSnapshot, error) {
+			return &WhamUsageSnapshot{
+				Allowed: true,
+				PrimaryWindow: &WhamWindow{
+					UsedPercent:        0,
+					LimitWindowSeconds: 18000,
+					ResetAfterSeconds:  17998,
+					ResetAt:            now.Add(17998 * time.Second).Unix(),
+				},
+			}, nil
+		}
+
+		s.RunOnce(context.Background())
+		if atomic.LoadInt32(&resetCalls) != 1 || atomic.LoadInt32(&triggers) != 1 {
+			t.Fatalf("expected ResetCooldown + trigger for upstream-recovered auth, got reset=%d triggers=%d", resetCalls, triggers)
+		}
+	})
+
+	t.Run("active cooldown wakes at retry/reset + delay instead of scan_minutes", func(t *testing.T) {
+		now := time.Date(2026, 12, 16, 4, 0, 0, 0, time.UTC)
+		retryAt := now.Add(20 * time.Minute)
+
+		authClient := stubHostAuthClient{
+			files: []abi.HostAuthFileEntry{
+				{
+					AuthIndex:      "active-cool",
+					Provider:       "codex",
+					Status:         "error",
+					Unavailable:    true,
+					NextRetryAfter: retryAt.Format(time.RFC3339),
+				},
+			},
+		}
+
+		cfg := DefaultConfig()
+		cfg.AutoWarmupEnabled = true
+		cfg.AutoWarmupDelaySeconds = 60
+		cfg.AutoWarmupScanMinutes = 60
+
+		s := NewScheduler(cfg, authClient, nil, func(authIndex, model, effort, prompt string) TriggerResponse {
+			t.Errorf("must not trigger while 5h is 100%%")
+			return TriggerResponse{OK: true}
+		})
+		s.now = func() time.Time { return now }
+		s.stagger = 0
+		s.usageFetcher = func(authIndex, userAgent string, timeout time.Duration) (*WhamUsageSnapshot, error) {
+			return &WhamUsageSnapshot{
+				Allowed:      false,
+				LimitReached: true,
+				PrimaryWindow: &WhamWindow{
+					UsedPercent:        100,
+					LimitWindowSeconds: 18000,
+					ResetAfterSeconds:  1200,
+					ResetAt:            retryAt.Unix(),
+				},
+			}, nil
+		}
+
+		nextWake := s.RunOnce(context.Background())
+		expectedWake := retryAt.Add(60 * time.Second)
+		if !nextWake.Equal(expectedWake) {
+			t.Fatalf("expected nextWake=%s (retry+delay), got %s", expectedWake.Format(time.RFC3339), nextWake.Format(time.RFC3339))
+		}
+	})
+
+	t.Run("idle 5h with active 6-day weekly does not set misleading 6-day nextAutoWarmupAt", func(t *testing.T) {
+		now := time.Date(2026, 12, 16, 4, 45, 0, 0, time.UTC)
+		weeklyReset := now.Add(6 * 24 * time.Hour)
+
+		cfg := DefaultConfig()
+		cfg.AutoWarmupEnabled = true
+		s := NewScheduler(cfg, stubHostAuthClient{}, nil, nil)
+		s.recordUsageResult("idle-5h", &WhamUsageSnapshot{
+			Allowed: true,
+			PrimaryWindow: &WhamWindow{
+				UsedPercent:        0,
+				LimitWindowSeconds: 18000,
+				ResetAfterSeconds:  17995, // idle 5h!
+				ResetAt:            now.Add(17995 * time.Second).Unix(),
+			},
+			SecondaryWindow: &WhamWindow{
+				UsedPercent:        35,
+				LimitWindowSeconds: 604800,
+				ResetAfterSeconds:  518400,
+				ResetAt:            weeklyReset.Unix(),
+			},
+		}, nil, now, 60*time.Second)
+
+		q := s.QuotaFor("idle-5h")
+		if q == nil || q.NextAutoWarmupAt != "" {
+			t.Fatalf("expected empty NextAutoWarmupAt when 5h is already idle, got %+v", q)
+		}
+	})
+
+	t.Run("RefreshQuotasAsync is non-blocking and clears quota_refreshing on completion", func(t *testing.T) {
+		gate := make(chan struct{})
+		authClient := stubHostAuthClient{
+			files: []abi.HostAuthFileEntry{
+				{AuthIndex: "slow-1", Provider: "codex"},
+			},
+		}
+
+		cfg := DefaultConfig()
+		h := NewHandler(cfg, NewNonceStore(), authClient)
+		s := NewScheduler(cfg, authClient, nil, h.Trigger)
+		s.usageFetcher = func(authIndex, userAgent string, timeout time.Duration) (*WhamUsageSnapshot, error) {
+			<-gate
+			return &WhamUsageSnapshot{Allowed: true}, nil
+		}
+		h.SetScheduler(s)
+		defer s.Stop()
+
+		start := time.Now()
+		resp1 := h.HandleManagement(abi.ManagementRequest{
+			Method: http.MethodGet,
+			Path:   "/v0/management/plugins/cpa-auth-warmup/auths",
+		})
+		if time.Since(start) > 200*time.Millisecond {
+			t.Fatalf("GET /auths blocked on slow usageFetcher (%v)", time.Since(start))
+		}
+		var out1 AuthsResponse
+		if err := json.Unmarshal(resp1.Body, &out1); err != nil {
+			t.Fatalf("unmarshal failed: %v", err)
+		}
+		if !out1.QuotaRefreshing {
+			t.Fatal("expected quota_refreshing=true while fetch is blocked")
+		}
+
+		close(gate)
+		deadline := time.Now().Add(2 * time.Second)
+		for {
+			resp2 := h.HandleManagement(abi.ManagementRequest{
+				Method: http.MethodGet,
+				Path:   "/v0/management/plugins/cpa-auth-warmup/auths",
+			})
+			var out2 AuthsResponse
+			_ = json.Unmarshal(resp2.Body, &out2)
+			if !out2.QuotaRefreshing {
+				if len(out2.Auths) != 1 || out2.Auths[0].Quota == nil {
+					t.Fatalf("expected populated quota after completion, got %+v", out2.Auths)
+				}
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatal("timed out waiting for quota_refreshing to become false")
+			}
+			time.Sleep(10 * time.Millisecond)
 		}
 	})
 }

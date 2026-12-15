@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	"cpa-auth-warmup/internal/abi"
 )
@@ -18,6 +19,7 @@ type stubHostAuthClient struct {
 	filesErr  error
 	models    []abi.HostAuthModelsEntry
 	modelsErr error
+	resetFn   func(authIndex string) error
 }
 
 func (s stubHostAuthClient) ListAuthFiles() ([]abi.HostAuthFileEntry, error) {
@@ -26,6 +28,13 @@ func (s stubHostAuthClient) ListAuthFiles() ([]abi.HostAuthFileEntry, error) {
 
 func (s stubHostAuthClient) ListAuthModels() ([]abi.HostAuthModelsEntry, error) {
 	return s.models, s.modelsErr
+}
+
+func (s stubHostAuthClient) ResetCooldown(authIndex string) error {
+	if s.resetFn != nil {
+		return s.resetFn(authIndex)
+	}
+	return nil
 }
 
 func TestParseConfigYAML(t *testing.T) {
@@ -694,6 +703,10 @@ func TestHandleTriggerValidationAndNotFound(t *testing.T) {
 }
 
 func TestHandleTriggerUnavailableAndDisabledAuth(t *testing.T) {
+	futureRetry := time.Now().Add(2 * time.Hour).Truncate(time.Minute)
+	futureRetryStr := futureRetry.Format(time.RFC3339)
+	expectedShort := futureRetry.Format("01-02 15:04")
+
 	host := stubHostAuthClient{
 		files: []abi.HostAuthFileEntry{
 			{
@@ -702,7 +715,7 @@ func TestHandleTriggerUnavailableAndDisabledAuth(t *testing.T) {
 				Provider:       "codex",
 				Status:         "error",
 				Unavailable:    true,
-				NextRetryAfter: "2026-12-15T22:48:02+08:00",
+				NextRetryAfter: futureRetryStr,
 				StatusMessage:  "usage_limit_reached",
 			},
 			{
@@ -732,8 +745,9 @@ func TestHandleTriggerUnavailableAndDisabledAuth(t *testing.T) {
 	if coolOut.OK || coolOut.StatusCode != http.StatusServiceUnavailable {
 		t.Fatalf("expected ok=false status=503, got %+v", coolOut)
 	}
-	if coolOut.Error != "usage_limit_reached (resets 12-15 22:48)" {
-		t.Fatalf("expected concise English quota-exhausted error, got %q", coolOut.Error)
+	expectedErr := "usage_limit_reached (resets " + expectedShort + ")"
+	if coolOut.Error != expectedErr {
+		t.Fatalf("expected concise English quota-exhausted error %q, got %q", expectedErr, coolOut.Error)
 	}
 
 	// Disabled target returns clear conflict error without loopback.
@@ -818,4 +832,8 @@ func (d *dynamicStubHostAuthClient) ListAuthFiles() ([]abi.HostAuthFileEntry, er
 
 func (d *dynamicStubHostAuthClient) ListAuthModels() ([]abi.HostAuthModelsEntry, error) {
 	return nil, nil
+}
+
+func (d *dynamicStubHostAuthClient) ResetCooldown(authIndex string) error {
+	return nil
 }
