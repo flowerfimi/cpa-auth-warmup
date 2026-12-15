@@ -1,7 +1,7 @@
 {
   "id": "cpa-auth-warmup",
   "name": "cpa-auth-warmup",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "author": "flowerfimi",
   "repository": "https://github.com/flowerfimi/cpa-auth-warmup",
   "logo": "assets/logo.svg",

@@ -394,6 +394,13 @@ func TestHandleTriggerResponsesLoopbackAndInterceptor(t *testing.T) {
 	if !ok || len(inputArr) != 1 {
 		t.Fatalf("expected structured input array, got %#v", sentPayload["input"])
 	}
+	msgObj, _ := inputArr[0].(map[string]any)
+	contentArr, _ := msgObj["content"].([]any)
+	firstPart, _ := contentArr[0].(map[string]any)
+	sentPrompt, _ := firstPart["text"].(string)
+	if out.Prompt == "" || out.Prompt != sentPrompt {
+		t.Fatalf("expected TriggerResponse.Prompt=%q to match sent input text %q", out.Prompt, sentPrompt)
+	}
 	if sentPayload["tool_choice"] != "auto" || sentPayload["parallel_tool_calls"] != true {
 		t.Fatalf("expected tool_choice=auto and parallel_tool_calls=true, got %+v", sentPayload)
 	}

@@ -101,6 +101,7 @@ type TriggerResponse struct {
 	DurationMs   int64  `json:"duration_ms"`
 	Model        string `json:"model"`
 	AuthIndex    string `json:"auth_index"`
+	Prompt       string `json:"prompt,omitempty"`
 	ReplyPreview string `json:"reply_preview"`
 	Error        string `json:"error"`
 }
@@ -450,6 +451,7 @@ func (h *Handler) Trigger(authIndex, model, reasoningEffort, prompt string) Trig
 				StatusCode: http.StatusConflict,
 				Model:      model,
 				AuthIndex:  authIndex,
+				Prompt:     resolvedPrompt,
 				Error:      "auth disabled",
 			}
 		}
@@ -465,6 +467,7 @@ func (h *Handler) Trigger(authIndex, model, reasoningEffort, prompt string) Trig
 				StatusCode: http.StatusServiceUnavailable,
 				Model:      model,
 				AuthIndex:  authIndex,
+				Prompt:     resolvedPrompt,
 				Error:      formatAuthUnavailableError(targetAuth),
 			}
 		}
@@ -481,6 +484,7 @@ func (h *Handler) Trigger(authIndex, model, reasoningEffort, prompt string) Trig
 			StatusCode: http.StatusInternalServerError,
 			Model:      model,
 			AuthIndex:  authIndex,
+			Prompt:     resolvedPrompt,
 			Error:      fmt.Sprintf("生成一次性校验凭证失败: %v", err),
 		}
 	}
@@ -493,6 +497,7 @@ func (h *Handler) Trigger(authIndex, model, reasoningEffort, prompt string) Trig
 			StatusCode: http.StatusInternalServerError,
 			Model:      model,
 			AuthIndex:  authIndex,
+			Prompt:     resolvedPrompt,
 			Error:      fmt.Sprintf("生成会话 ID 失败: %v", err),
 		}
 	}
@@ -505,6 +510,7 @@ func (h *Handler) Trigger(authIndex, model, reasoningEffort, prompt string) Trig
 			StatusCode: http.StatusInternalServerError,
 			Model:      model,
 			AuthIndex:  authIndex,
+			Prompt:     resolvedPrompt,
 			Error:      fmt.Sprintf("构造预热请求体失败: %v", err),
 		}
 	}
@@ -517,6 +523,7 @@ func (h *Handler) Trigger(authIndex, model, reasoningEffort, prompt string) Trig
 			StatusCode: http.StatusInternalServerError,
 			Model:      model,
 			AuthIndex:  authIndex,
+			Prompt:     resolvedPrompt,
 			Error:      fmt.Sprintf("构造 HTTP 请求失败: %v", err),
 		}
 	}
@@ -546,6 +553,7 @@ func (h *Handler) Trigger(authIndex, model, reasoningEffort, prompt string) Trig
 			DurationMs: durationMs,
 			Model:      model,
 			AuthIndex:  authIndex,
+			Prompt:     resolvedPrompt,
 			Error:      fmt.Sprintf("回环请求 CPA 失败: %v", err),
 		}
 	}
@@ -559,6 +567,7 @@ func (h *Handler) Trigger(authIndex, model, reasoningEffort, prompt string) Trig
 			DurationMs: durationMs,
 			Model:      model,
 			AuthIndex:  authIndex,
+			Prompt:     resolvedPrompt,
 			Error:      fmt.Sprintf("读取响应内容失败: %v", readErr),
 		}
 	}
@@ -570,6 +579,7 @@ func (h *Handler) Trigger(authIndex, model, reasoningEffort, prompt string) Trig
 			DurationMs:   durationMs,
 			Model:        model,
 			AuthIndex:    authIndex,
+			Prompt:       resolvedPrompt,
 			ReplyPreview: extractReplyPreview(respBody, maxReplyPreviewRunes),
 		}
 	}
@@ -607,6 +617,7 @@ func (h *Handler) Trigger(authIndex, model, reasoningEffort, prompt string) Trig
 		DurationMs: durationMs,
 		Model:      model,
 		AuthIndex:  authIndex,
+		Prompt:     resolvedPrompt,
 		Error:      errMsg,
 	}
 }

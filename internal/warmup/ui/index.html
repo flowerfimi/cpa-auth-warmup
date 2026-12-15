@@ -914,6 +914,61 @@
       color: var(--danger);
     }
 
+    .result-qa {
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+      margin-top: 2px;
+      font-family: var(--font-sans);
+    }
+
+    .result-qa-row {
+      display: flex;
+      align-items: flex-start;
+      gap: 6px;
+      font-size: 12px;
+      line-height: 1.45;
+    }
+
+    .result-qa-tag {
+      flex-shrink: 0;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 18px;
+      height: 18px;
+      margin-top: 1px;
+      border-radius: 4px;
+      font-size: 11px;
+      font-weight: 600;
+      line-height: 1;
+    }
+
+    .result-qa-tag.q {
+      background: #dbeafe;
+      color: #1d4ed8;
+    }
+
+    .result-qa-tag.a {
+      background: #dcfce7;
+      color: #15803d;
+    }
+
+    .result-qa-text {
+      flex: 1;
+      min-width: 0;
+      color: var(--text-secondary);
+      word-break: break-word;
+      display: -webkit-box;
+      -webkit-line-clamp: 3;
+      -webkit-box-orient: vertical;
+      overflow: hidden;
+    }
+
+    .result-qa-text.q {
+      color: var(--text);
+    }
+
     /* Empty / loading state */
     .state-card {
       background: var(--surface);
@@ -1882,15 +1937,68 @@
         head.appendChild(metrics);
         box.appendChild(head);
 
-        const detailText = result.ok
-          ? (result.reply_preview ? '回复预览：' + result.reply_preview : '请求已完成（无文本预览）')
-          : (result.error || '请求失败');
+        const promptText = result.prompt ? String(result.prompt).trim() : '';
 
-        const preview = document.createElement('div');
-        preview.className = 'result-preview';
-        preview.textContent = detailText;
-        preview.title = detailText;
-        box.appendChild(preview);
+        if (result.ok) {
+          const qa = document.createElement('div');
+          qa.className = 'result-qa';
+
+          if (promptText) {
+            const qRow = document.createElement('div');
+            qRow.className = 'result-qa-row';
+            const qTag = document.createElement('span');
+            qTag.className = 'result-qa-tag q';
+            qTag.textContent = '问';
+            const qText = document.createElement('span');
+            qText.className = 'result-qa-text q';
+            qText.textContent = promptText;
+            qText.title = promptText;
+            qRow.appendChild(qTag);
+            qRow.appendChild(qText);
+            qa.appendChild(qRow);
+          }
+
+          const answerText = result.reply_preview ? String(result.reply_preview) : '请求已完成（无文本预览）';
+          const aRow = document.createElement('div');
+          aRow.className = 'result-qa-row';
+          const aTag = document.createElement('span');
+          aTag.className = 'result-qa-tag a';
+          aTag.textContent = '答';
+          const aText = document.createElement('span');
+          aText.className = 'result-qa-text';
+          aText.textContent = answerText;
+          aText.title = answerText;
+          aRow.appendChild(aTag);
+          aRow.appendChild(aText);
+          qa.appendChild(aRow);
+
+          box.appendChild(qa);
+        } else {
+          if (promptText) {
+            const qa = document.createElement('div');
+            qa.className = 'result-qa';
+            const qRow = document.createElement('div');
+            qRow.className = 'result-qa-row';
+            const qTag = document.createElement('span');
+            qTag.className = 'result-qa-tag q';
+            qTag.textContent = '问';
+            const qText = document.createElement('span');
+            qText.className = 'result-qa-text q';
+            qText.textContent = promptText;
+            qText.title = promptText;
+            qRow.appendChild(qTag);
+            qRow.appendChild(qText);
+            qa.appendChild(qRow);
+            box.appendChild(qa);
+          }
+
+          const errText = result.error || '请求失败';
+          const preview = document.createElement('div');
+          preview.className = 'result-preview';
+          preview.textContent = errText;
+          preview.title = errText;
+          box.appendChild(preview);
+        }
 
         return box;
       }
@@ -2224,6 +2332,7 @@
               duration_ms: typeof data.duration_ms === 'number' ? data.duration_ms : 0,
               model: data.model || model,
               auth_index: data.auth_index || authIndex,
+              prompt: typeof data.prompt === 'string' ? data.prompt : '',
               reply_preview: data.reply_preview || '',
               error: data.error || (data.ok ? '' : '请求失败')
             });
