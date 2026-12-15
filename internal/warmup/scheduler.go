@@ -26,6 +26,7 @@ type AutoWarmupStatus struct {
 	ReasoningEffort string `json:"reasoning_effort"`
 	Prompt          string `json:"prompt,omitempty"`
 	DelaySeconds    int    `json:"delay_seconds"`
+	ScanMinutes     int    `json:"scan_minutes"`
 	LastScanAt      string `json:"last_scan_at,omitempty"`
 }
 
@@ -155,7 +156,7 @@ func (s *Scheduler) ApplyConfig(cfg Config) {
 }
 
 // SetRuntime updates runtime auto-warmup settings from POST /auto-warmup.
-func (s *Scheduler) SetRuntime(enabled *bool, model, reasoningEffort, prompt string, scanNow bool) AutoWarmupStatus {
+func (s *Scheduler) SetRuntime(enabled *bool, model, reasoningEffort, prompt string, delaySeconds *int, scanMinutes *int, scanNow bool) AutoWarmupStatus {
 	s.mu.Lock()
 	if enabled != nil {
 		s.enabled = *enabled
@@ -169,13 +170,40 @@ func (s *Scheduler) SetRuntime(enabled *bool, model, reasoningEffort, prompt str
 	if p := strings.TrimSpace(prompt); p != "" {
 		s.prompt = p
 	}
+	timingChanged := false
+	if delaySeconds != nil {
+		d := *delaySeconds
+		if d < MinAutoWarmupDelaySeconds {
+			d = MinAutoWarmupDelaySeconds
+		} else if d > MaxAutoWarmupDelaySeconds {
+			d = MaxAutoWarmupDelaySeconds
+		}
+		s.delaySeconds = d
+		newDelay := time.Duration(d) * time.Second
+		for _, st := range s.states {
+			if st.windowActive && !st.primaryResetAt.IsZero() {
+				st.nextAutoWarmupAt = st.primaryResetAt.Add(newDelay)
+			}
+		}
+		timingChanged = true
+	}
+	if scanMinutes != nil {
+		m := *scanMinutes
+		if m < MinAutoWarmupScanMinutes {
+			m = MinAutoWarmupScanMinutes
+		} else if m > MaxAutoWarmupScanMinutes {
+			m = MaxAutoWarmupScanMinutes
+		}
+		s.scanInterval = time.Duration(m) * time.Minute
+		timingChanged = true
+	}
 	shouldRun := s.enabled && !s.stopped
 	status := s.statusLocked()
 	s.mu.Unlock()
 
 	if shouldRun {
 		s.ensureStarted()
-		if scanNow || (enabled != nil && *enabled) {
+		if scanNow || timingChanged || (enabled != nil && *enabled) {
 			s.signalWakeup()
 		}
 	} else {
@@ -192,12 +220,17 @@ func (s *Scheduler) Status() AutoWarmupStatus {
 }
 
 func (s *Scheduler) statusLocked() AutoWarmupStatus {
+	scanMins := int(s.scanInterval / time.Minute)
+	if scanMins < MinAutoWarmupScanMinutes {
+		scanMins = DefaultAutoWarmupScanMinutes
+	}
 	st := AutoWarmupStatus{
 		Enabled:         s.enabled,
 		Model:           s.model,
 		ReasoningEffort: s.reasoningEffort,
 		Prompt:          firstNonEmpty(s.prompt, FixedPrompt),
 		DelaySeconds:    s.delaySeconds,
+		ScanMinutes:     scanMins,
 	}
 	if !s.lastScanAt.IsZero() {
 		st.LastScanAt = s.lastScanAt.Format(time.RFC3339)

@@ -732,8 +732,8 @@ func TestHandleTriggerUnavailableAndDisabledAuth(t *testing.T) {
 	if coolOut.OK || coolOut.StatusCode != http.StatusServiceUnavailable {
 		t.Fatalf("expected ok=false status=503, got %+v", coolOut)
 	}
-	if !strings.Contains(coolOut.Error, "2026-12-15T22:48:02+08:00") || !strings.Contains(coolOut.Error, "usage_limit_reached") {
-		t.Fatalf("expected cooldown time and status_message in error, got %q", coolOut.Error)
+	if coolOut.Error != "目标账号额度已用尽（预计恢复 12-15 22:48）" {
+		t.Fatalf("expected concise quota-exhausted error, got %q", coolOut.Error)
 	}
 
 	// Disabled target returns clear conflict error without loopback.
@@ -749,4 +749,73 @@ func TestHandleTriggerUnavailableAndDisabledAuth(t *testing.T) {
 	if disOut.OK || disOut.StatusCode != http.StatusConflict || !strings.Contains(disOut.Error, "禁用") {
 		t.Fatalf("expected disabled conflict error, got %+v", disOut)
 	}
+}
+
+func TestHandleTriggerFailoverBlockedSummarizesUpstreamReason(t *testing.T) {
+	// Initially active; after upstream 429 + 502 failover-block, CPA updates StatusMessage with raw JSON.
+	calls := 0
+	dynamicHost := &dynamicStubHostAuthClient{
+		listFn: func() ([]abi.HostAuthFileEntry, error) {
+			calls++
+			if calls == 1 {
+				return []abi.HostAuthFileEntry{
+					{AuthIndex: "auth-1", Name: "c1.json", Provider: "codex", Status: "active"},
+				}, nil
+			}
+			return []abi.HostAuthFileEntry{
+				{
+					AuthIndex:      "auth-1",
+					Name:           "c1.json",
+					Provider:       "codex",
+					Status:         "error",
+					Unavailable:    true,
+					NextRetryAfter: "2026-12-16T05:09:12+08:00",
+					StatusMessage:  `{"error":{"type":"usage_limit_reached","message":"The usage limit has been reached"}}`,
+				},
+			}, nil
+		},
+	}
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadGateway)
+		_, _ = w.Write([]byte(`{"error":{"message":"目标账号上游请求失败（已阻断切号）"}}`))
+	}))
+	defer server.Close()
+
+	cfg := DefaultConfig()
+	cfg.CPABaseURL = server.URL
+	h := NewHandler(cfg, NewNonceStore(), dynamicHost)
+	h.SetHTTPClient(server.Client())
+
+	resp := h.HandleManagement(abi.ManagementRequest{
+		Method: http.MethodPost,
+		Path:   "/v0/management/plugins/cpa-auth-warmup/trigger",
+		Body:   []byte(`{"auth_index":"auth-1","model":"gpt-6-luna"}`),
+	})
+	var out TriggerResponse
+	if err := json.Unmarshal(resp.Body, &out); err != nil {
+		t.Fatalf("unmarshal failed: %v", err)
+	}
+	if out.OK || out.StatusCode != http.StatusBadGateway {
+		t.Fatalf("expected ok=false status=502, got %+v", out)
+	}
+	if out.Error != "目标账号额度已用尽（预计恢复 12-16 05:09）" {
+		t.Fatalf("expected concise Chinese summary without raw JSON, got %q", out.Error)
+	}
+	if strings.Contains(out.Error, "{") {
+		t.Fatalf("error must not leak raw JSON: %q", out.Error)
+	}
+}
+
+type dynamicStubHostAuthClient struct {
+	listFn func() ([]abi.HostAuthFileEntry, error)
+}
+
+func (d *dynamicStubHostAuthClient) ListAuthFiles() ([]abi.HostAuthFileEntry, error) {
+	return d.listFn()
+}
+
+func (d *dynamicStubHostAuthClient) ListAuthModels() ([]abi.HostAuthModelsEntry, error) {
+	return nil, nil
 }

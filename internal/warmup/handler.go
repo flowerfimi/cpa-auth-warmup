@@ -71,6 +71,8 @@ type AutoWarmupRequest struct {
 	Model           string `json:"model,omitempty"`
 	ReasoningEffort string `json:"reasoning_effort,omitempty"`
 	Prompt          string `json:"prompt,omitempty"`
+	DelaySeconds    *int   `json:"delay_seconds,omitempty"`
+	ScanMinutes     *int   `json:"scan_minutes,omitempty"`
 	ScanNow         bool   `json:"scan_now,omitempty"`
 }
 
@@ -312,6 +314,7 @@ func (h *Handler) handleListAuths() abi.ManagementResponse {
 			ReasoningEffort: cfg.DefaultReasoningEffort,
 			Prompt:          promptDefault,
 			DelaySeconds:    cfg.AutoWarmupDelaySeconds,
+			ScanMinutes:     cfg.AutoWarmupScanMinutes,
 		}
 	}
 
@@ -335,6 +338,19 @@ func (h *Handler) handleAutoWarmup(body []byte) abi.ManagementResponse {
 		}
 	}
 
+	if req.DelaySeconds != nil && (*req.DelaySeconds < MinAutoWarmupDelaySeconds || *req.DelaySeconds > MaxAutoWarmupDelaySeconds) {
+		return jsonResponse(http.StatusBadRequest, AutoWarmupResponse{
+			OK:    false,
+			Error: "延迟秒数需在 5 到 3600 之间",
+		})
+	}
+	if req.ScanMinutes != nil && (*req.ScanMinutes < MinAutoWarmupScanMinutes || *req.ScanMinutes > MaxAutoWarmupScanMinutes) {
+		return jsonResponse(http.StatusBadRequest, AutoWarmupResponse{
+			OK:    false,
+			Error: "巡检间隔需在 5 到 1440 分钟之间",
+		})
+	}
+
 	sched := h.getScheduler()
 	if sched == nil {
 		cfg := h.Config()
@@ -346,11 +362,12 @@ func (h *Handler) handleAutoWarmup(body []byte) abi.ManagementResponse {
 				ReasoningEffort: cfg.DefaultReasoningEffort,
 				Prompt:          firstNonEmpty(cfg.Prompt, FixedPrompt),
 				DelaySeconds:    cfg.AutoWarmupDelaySeconds,
+				ScanMinutes:     cfg.AutoWarmupScanMinutes,
 			},
 		})
 	}
 
-	status := sched.SetRuntime(req.Enabled, req.Model, req.ReasoningEffort, req.Prompt, req.ScanNow)
+	status := sched.SetRuntime(req.Enabled, req.Model, req.ReasoningEffort, req.Prompt, req.DelaySeconds, req.ScanMinutes, req.ScanNow)
 	return jsonResponse(http.StatusOK, AutoWarmupResponse{
 		OK:         true,
 		AutoWarmup: status,
@@ -518,9 +535,23 @@ func (h *Handler) Trigger(authIndex, model, reasoningEffort, prompt string) Trig
 	}
 
 	errMsg := extractErrorMessage(resp.StatusCode, respBody)
-	if resp.StatusCode == http.StatusServiceUnavailable {
-		if targetAuth := h.findAuthByIndex(authIndex); targetAuth != nil && (targetAuth.Unavailable || strings.TrimSpace(targetAuth.StatusMessage) != "") {
-			errMsg = formatAuthUnavailableError(targetAuth)
+	if resp.StatusCode == http.StatusBadGateway || resp.StatusCode == http.StatusServiceUnavailable {
+		var statusMsg, nextRetry, primaryReset string
+		var primaryPct int
+		if targetAuth := h.findAuthByIndex(authIndex); targetAuth != nil {
+			statusMsg = targetAuth.StatusMessage
+			nextRetry = targetAuth.NextRetryAfter
+		}
+		if sched := h.getScheduler(); sched != nil {
+			if q := sched.QuotaFor(authIndex); q != nil {
+				primaryPct = q.PrimaryUsedPercent
+				primaryReset = q.PrimaryResetAt
+			}
+		}
+		if summary := summarizeUpstreamError(statusMsg, nextRetry, primaryPct, primaryReset); summary != "" {
+			errMsg = summary
+		} else if resp.StatusCode == http.StatusBadGateway {
+			errMsg = "目标账号上游请求失败（已阻断切号）"
 		}
 	}
 
@@ -552,18 +583,72 @@ func (h *Handler) findAuthByIndex(authIndex string) *abi.HostAuthFileEntry {
 }
 
 func formatAuthUnavailableError(entry *abi.HostAuthFileEntry) string {
-	var b strings.Builder
-	b.WriteString("目标账号当前处于冷却或不可用状态")
-	if next := strings.TrimSpace(entry.NextRetryAfter); next != "" {
-		b.WriteString("（预计恢复: ")
-		b.WriteString(next)
-		b.WriteString("）")
+	if summary := summarizeUpstreamError(entry.StatusMessage, entry.NextRetryAfter, 0, ""); summary != "" {
+		return summary
 	}
-	if msg := strings.TrimSpace(entry.StatusMessage); msg != "" {
-		b.WriteString(": ")
-		b.WriteString(truncateRunes(msg, maxReplyPreviewRunes))
+	if next := formatShortResetTime(entry.NextRetryAfter); next != "" {
+		return "目标账号当前处于冷却或不可用状态（预计恢复 " + next + "）"
 	}
-	return b.String()
+	return "目标账号当前处于冷却或不可用状态"
+}
+
+func summarizeUpstreamError(statusMessage, nextRetryAfter string, primaryUsedPct int, primaryResetAt string) string {
+	raw := strings.TrimSpace(statusMessage)
+	errType := ""
+	errMsg := ""
+
+	if raw != "" {
+		var parsed struct {
+			Error struct {
+				Type    string `json:"type"`
+				Code    string `json:"code"`
+				Message string `json:"message"`
+			} `json:"error"`
+			Type    string `json:"type"`
+			Message string `json:"message"`
+		}
+		if err := json.Unmarshal([]byte(raw), &parsed); err == nil {
+			errType = firstNonEmpty(parsed.Error.Type, parsed.Error.Code, parsed.Type)
+			errMsg = firstNonEmpty(parsed.Error.Message, parsed.Message)
+		} else {
+			errMsg = raw
+		}
+	}
+
+	isQuotaExhausted := primaryUsedPct >= 100 ||
+		strings.EqualFold(errType, "usage_limit_reached") ||
+		strings.Contains(strings.ToLower(raw), "usage_limit_reached")
+	if isQuotaExhausted {
+		reset := formatShortResetTime(firstNonEmpty(nextRetryAfter, primaryResetAt))
+		if reset != "" {
+			return "目标账号额度已用尽（预计恢复 " + reset + "）"
+		}
+		return "目标账号额度已用尽"
+	}
+
+	reason := firstNonEmpty(errMsg, errType)
+	if reason == "" {
+		return ""
+	}
+	shortReason := truncateRunes(reason, 80)
+	if reset := formatShortResetTime(nextRetryAfter); reset != "" {
+		return "目标账号上游失败（预计恢复 " + reset + "）：" + shortReason
+	}
+	return "目标账号上游失败：" + shortReason
+}
+
+func formatShortResetTime(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	if t, err := time.Parse(time.RFC3339Nano, s); err == nil {
+		return t.Format("01-02 15:04")
+	}
+	if t, err := time.Parse(time.RFC3339, s); err == nil {
+		return t.Format("01-02 15:04")
+	}
+	return truncateRunes(s, 20)
 }
 
 func (h *Handler) getHTTPClient(cfg Config) *http.Client {

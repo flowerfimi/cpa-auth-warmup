@@ -13,7 +13,7 @@ import (
 
 const (
 	PluginID      = "cpa-auth-warmup"
-	PluginVersion = "0.1.0"
+	PluginVersion = "0.2.0"
 
 	DefaultModel           = "gpt-6-luna"
 	DefaultReasoningEffort = "low"
@@ -26,10 +26,12 @@ const (
 	DefaultEndpoint       = EndpointResponses
 	DefaultTimeoutSeconds         = 60
 	DefaultAutoWarmupEnabled      = false
-	DefaultAutoWarmupDelaySeconds = 15
+	DefaultAutoWarmupDelaySeconds = 60
 	MinAutoWarmupDelaySeconds     = 5
-	DefaultAutoWarmupScanMinutes  = 15
+	MaxAutoWarmupDelaySeconds     = 3600
+	DefaultAutoWarmupScanMinutes  = 60
 	MinAutoWarmupScanMinutes      = 5
+	MaxAutoWarmupScanMinutes      = 1440
 
 	HeaderWarmupAuthIndex = "X-Warmup-Auth-Index"
 	HeaderWarmupNonce     = "X-Warmup-Nonce"
@@ -230,11 +232,15 @@ func (c Config) normalize() (Config, error) {
 		c.AutoWarmupDelaySeconds = DefaultAutoWarmupDelaySeconds
 	} else if c.AutoWarmupDelaySeconds < MinAutoWarmupDelaySeconds {
 		c.AutoWarmupDelaySeconds = MinAutoWarmupDelaySeconds
+	} else if c.AutoWarmupDelaySeconds > MaxAutoWarmupDelaySeconds {
+		c.AutoWarmupDelaySeconds = MaxAutoWarmupDelaySeconds
 	}
 	if c.AutoWarmupScanMinutes <= 0 {
 		c.AutoWarmupScanMinutes = DefaultAutoWarmupScanMinutes
 	} else if c.AutoWarmupScanMinutes < MinAutoWarmupScanMinutes {
 		c.AutoWarmupScanMinutes = MinAutoWarmupScanMinutes
+	} else if c.AutoWarmupScanMinutes > MaxAutoWarmupScanMinutes {
+		c.AutoWarmupScanMinutes = MaxAutoWarmupScanMinutes
 	}
 	return c, nil
 }

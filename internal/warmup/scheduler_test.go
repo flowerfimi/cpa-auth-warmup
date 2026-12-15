@@ -450,8 +450,8 @@ func TestHandlerAuthsPopulatesQuotaEvenWhenAutoWarmupDisabled(t *testing.T) {
 	if len(parsed.Auths) != 1 || parsed.Auths[0].AuthIndex != "codex-1" {
 		t.Fatalf("expected only codex-1 in auths, got %+v", parsed.Auths)
 	}
-	if parsed.AutoWarmup == nil || parsed.AutoWarmup.Enabled {
-		t.Fatalf("expected auto_warmup.enabled=false, got %+v", parsed.AutoWarmup)
+	if parsed.AutoWarmup == nil || parsed.AutoWarmup.Enabled || parsed.AutoWarmup.DelaySeconds != DefaultAutoWarmupDelaySeconds || parsed.AutoWarmup.ScanMinutes != DefaultAutoWarmupScanMinutes {
+		t.Fatalf("expected auto_warmup defaults (enabled=false, delay=60, scan=60), got %+v", parsed.AutoWarmup)
 	}
 	q := parsed.Auths[0].Quota
 	if q == nil || !q.WindowActive || q.PrimaryResetAt != resetAt.Format(time.RFC3339) || q.SecondaryResetAt != weeklyResetAt.Format(time.RFC3339) || q.SecondaryUsedPercent != 53 {
@@ -459,5 +459,80 @@ func TestHandlerAuthsPopulatesQuotaEvenWhenAutoWarmupDisabled(t *testing.T) {
 	}
 	if atomic.LoadInt32(&triggers) != 0 {
 		t.Fatalf("GET /auths must never trigger warmup, got %d", triggers)
+	}
+}
+
+func TestAutoWarmupRuntimeTimingUpdateAndValidation(t *testing.T) {
+	now := time.Date(2026, 12, 16, 0, 0, 0, 0, time.UTC)
+	resetAt := now.Add(3 * time.Hour)
+
+	cfg := DefaultConfig()
+	authClient := stubHostAuthClient{
+		files: []abi.HostAuthFileEntry{
+			{AuthIndex: "codex-1", Name: "c1.json", Provider: "codex"},
+		},
+	}
+	h := NewHandler(cfg, NewNonceStore(), authClient)
+	s := NewScheduler(cfg, authClient, nil, h.Trigger)
+	s.now = func() time.Time { return now }
+	s.usageFetcher = func(authIndex, userAgent string, timeout time.Duration) (*WhamUsageSnapshot, error) {
+		return &WhamUsageSnapshot{
+			Allowed: true,
+			PrimaryWindow: &WhamWindow{
+				UsedPercent:        0,
+				LimitWindowSeconds: 18000,
+				ResetAfterSeconds:  10800,
+				ResetAt:            resetAt.Unix(),
+			},
+		}, nil
+	}
+	h.SetScheduler(s)
+	defer s.Stop()
+
+	// Seed cached quota via GET /auths.
+	_ = h.HandleManagement(abi.ManagementRequest{
+		Method: http.MethodGet,
+		Path:   "/v0/management/plugins/cpa-auth-warmup/auths",
+	})
+
+	// Update delay_seconds=30, scan_minutes=10 and enable auto-warmup.
+	resp := h.HandleManagement(abi.ManagementRequest{
+		Method: http.MethodPost,
+		Path:   "/v0/management/plugins/cpa-auth-warmup/auto-warmup",
+		Body:   []byte(`{"enabled":true,"delay_seconds":30,"scan_minutes":10}`),
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", resp.StatusCode, string(resp.Body))
+	}
+	var out AutoWarmupResponse
+	if err := json.Unmarshal(resp.Body, &out); err != nil {
+		t.Fatalf("unmarshal failed: %v", err)
+	}
+	if !out.OK || out.AutoWarmup.DelaySeconds != 30 || out.AutoWarmup.ScanMinutes != 10 {
+		t.Fatalf("expected delay_seconds=30 scan_minutes=10, got %+v", out.AutoWarmup)
+	}
+
+	// Cached account's NextAutoWarmupAt must immediately shift to resetAt + 30s.
+	q := s.QuotaFor("codex-1")
+	expectedNext := resetAt.Add(30 * time.Second).Format(time.RFC3339)
+	if q == nil || q.NextAutoWarmupAt != expectedNext {
+		t.Fatalf("expected NextAutoWarmupAt=%s, got %+v", expectedNext, q)
+	}
+
+	// Out-of-range delay_seconds and scan_minutes must return HTTP 400.
+	for _, badBody := range []string{
+		`{"delay_seconds":2}`,
+		`{"delay_seconds":3601}`,
+		`{"scan_minutes":1}`,
+		`{"scan_minutes":1441}`,
+	} {
+		badResp := h.HandleManagement(abi.ManagementRequest{
+			Method: http.MethodPost,
+			Path:   "/v0/management/plugins/cpa-auth-warmup/auto-warmup",
+			Body:   []byte(badBody),
+		})
+		if badResp.StatusCode != http.StatusBadRequest {
+			t.Fatalf("payload %s expected 400, got %d: %s", badBody, badResp.StatusCode, string(badResp.Body))
+		}
 	}
 }

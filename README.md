@@ -35,7 +35,8 @@ plugins:
       default_reasoning_effort: "low"
       prompt: "你好呀~"
       auto_warmup_enabled: false
-      auto_warmup_delay_seconds: 15
+      auto_warmup_delay_seconds: 60
+      auto_warmup_scan_minutes: 60
 ```
 
 重启 CPA 后，在管理面板 Plugin Store 中一键安装 **CPA Auth Warmup**（支持 `linux/amd64` 与 `linux/arm64`）。
@@ -55,8 +56,8 @@ plugins:
 | `default_reasoning_effort` | `low` | 默认推理强度（`low` / `medium` / `high` / `auto`） |
 | `prompt` | `你好呀~` | 默认预热提示词 |
 | `auto_warmup_enabled` | `false` | 是否开启 5h 刷新后自动预热 |
-| `auto_warmup_delay_seconds` | `15` | 5h 到期后延迟触发秒数（最小 `5`） |
-| `auto_warmup_scan_minutes` | `15` | 低频巡检间隔分钟数（最小 `5`） |
+| `auto_warmup_delay_seconds` | `60` | 5h 到期后延迟触发秒数（最小 `5`） |
+| `auto_warmup_scan_minutes` | `60` | 低频巡检间隔分钟数（最小 `5`） |
 | `user_agent` | `Codex Desktop/0.177.1 ...` | 入站回环 `User-Agent` |
 | `originator` | `Codex Desktop` | 入站回环 `Originator` |
 

@@ -117,11 +117,82 @@
       color: var(--text-muted);
     }
 
-    .toolbar {
+    .topbar-actions {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .params-bar {
+      margin-top: 13px;
+      padding-top: 13px;
+      border-top: 1px solid #eef2f6;
       display: flex;
       flex-wrap: wrap;
       align-items: center;
       gap: 10px;
+    }
+
+    .params-bar .auto-toggle {
+      margin-left: auto;
+    }
+
+    .schedule-btn-label {
+      font-variant-numeric: tabular-nums;
+    }
+
+    .schedule-drawer {
+      margin-top: 13px;
+      padding-top: 13px;
+      border-top: 1px solid var(--border);
+      display: none;
+    }
+
+    .schedule-drawer.open {
+      display: block;
+    }
+
+    .schedule-drawer-inner {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 10px 12px;
+    }
+
+    .num-input {
+      width: 78px;
+      border: 1px solid transparent;
+      border-radius: var(--radius-sm);
+      background: var(--surface);
+      color: var(--text);
+      font-family: var(--font-sans);
+      font-variant-numeric: tabular-nums;
+      font-size: 13px;
+      padding: 5px 8px;
+      outline: none;
+      transition: border-color 0.15s ease, box-shadow 0.15s ease;
+    }
+
+    .num-input:focus {
+      border-color: var(--primary);
+      box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.12);
+    }
+
+    .schedule-status {
+      font-size: 12.5px;
+      font-weight: 500;
+      color: var(--success);
+    }
+
+    .schedule-status.error {
+      color: var(--danger);
+    }
+
+    .schedule-helper {
+      width: 100%;
+      font-size: 12px;
+      color: var(--text-muted);
     }
 
     .field-group {
@@ -669,19 +740,24 @@
     .quota-reset {
       font-size: 11.5px;
       color: var(--text-muted);
+      font-variant-numeric: tabular-nums;
       white-space: nowrap;
     }
 
     .quota-chip {
       display: inline-flex;
       align-items: center;
+      justify-content: center;
+      min-width: 54px;
       padding: 1px 6px;
       border-radius: 5px;
       background: var(--primary-soft);
       color: #1d4ed8;
       font-size: 11px;
       font-weight: 500;
+      font-variant-numeric: tabular-nums;
       line-height: 1.5;
+      text-align: center;
       white-space: nowrap;
     }
 
@@ -694,8 +770,9 @@
       font-size: 12px;
       font-weight: 600;
       color: var(--text);
-      min-width: 34px;
+      min-width: 38px;
       text-align: right;
+      font-variant-numeric: tabular-nums;
       white-space: nowrap;
     }
 
@@ -865,8 +942,13 @@
         padding: 14px;
       }
 
-      .toolbar {
+      .topbar-actions,
+      .params-bar {
         width: 100%;
+      }
+
+      .params-bar .auto-toggle {
+        margin-left: 0;
       }
 
       .field-group {
@@ -915,49 +997,7 @@
           </div>
         </div>
 
-        <div class="toolbar">
-          <label class="field-group" for="model-select">
-            <span class="field-label">模型</span>
-            <select id="model-select" class="model-select" aria-label="模型"></select>
-            <input
-              id="model-custom-input"
-              class="model-input"
-              type="text"
-              placeholder="输入自定义模型"
-              autocomplete="off"
-              spellcheck="false"
-              hidden
-            >
-          </label>
-
-          <label class="field-group" for="effort-select">
-            <span class="field-label">推理强度</span>
-            <select id="effort-select" class="effort-select" aria-label="推理强度">
-              <option value="low" selected>low</option>
-              <option value="medium">medium</option>
-              <option value="high">high</option>
-              <option value="auto">自动</option>
-            </select>
-          </label>
-
-          <label class="field-group" for="prompt-input">
-            <span class="field-label">提示词</span>
-            <input
-              id="prompt-input"
-              class="prompt-input"
-              type="text"
-              value="你好呀~"
-              placeholder="你好呀~"
-              autocomplete="off"
-            >
-          </label>
-
-          <label id="auto-warmup-toggle" class="auto-toggle" for="auto-warmup-checkbox" title="在 Codex 5h 额度刷新后自动发送一次预热请求">
-            <input id="auto-warmup-checkbox" type="checkbox">
-            <span class="switch-track" aria-hidden="true"></span>
-            <span>5h刷新后自动预热</span>
-          </label>
-
+        <div class="topbar-actions">
           <button id="warmup-all-btn" class="btn btn-primary" type="button">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z"></path>
@@ -973,10 +1013,96 @@
             <span>刷新列表</span>
           </button>
 
+          <button id="schedule-toggle-btn" class="btn" type="button" aria-expanded="false" aria-controls="schedule-drawer">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="12" cy="12" r="10"></circle>
+              <polyline points="12 6 12 12 16 14"></polyline>
+            </svg>
+            <span id="schedule-btn-label" class="schedule-btn-label">定时设置 · 60s / 60m</span>
+          </button>
+
           <button id="key-toggle-btn" class="btn" type="button" aria-expanded="false" aria-controls="key-drawer">
             <span id="key-dot" class="key-dot" aria-hidden="true"></span>
             <span>管理密钥</span>
           </button>
+        </div>
+      </div>
+
+      <div class="params-bar">
+        <label class="field-group" for="model-select">
+          <span class="field-label">模型</span>
+          <select id="model-select" class="model-select" aria-label="模型"></select>
+          <input
+            id="model-custom-input"
+            class="model-input"
+            type="text"
+            placeholder="输入自定义模型"
+            autocomplete="off"
+            spellcheck="false"
+            hidden
+          >
+        </label>
+
+        <label class="field-group" for="effort-select">
+          <span class="field-label">推理强度</span>
+          <select id="effort-select" class="effort-select" aria-label="推理强度">
+            <option value="low" selected>low</option>
+            <option value="medium">medium</option>
+            <option value="high">high</option>
+            <option value="auto">自动</option>
+          </select>
+        </label>
+
+        <label class="field-group" for="prompt-input">
+          <span class="field-label">提示词</span>
+          <input
+            id="prompt-input"
+            class="prompt-input"
+            type="text"
+            value="你好呀~"
+            placeholder="你好呀~"
+            autocomplete="off"
+          >
+        </label>
+
+        <label id="auto-warmup-toggle" class="auto-toggle" for="auto-warmup-checkbox" title="在 Codex 5h 额度刷新后自动发送一次预热请求">
+          <input id="auto-warmup-checkbox" type="checkbox">
+          <span class="switch-track" aria-hidden="true"></span>
+          <span>5h刷新后自动预热</span>
+        </label>
+      </div>
+
+      <div id="schedule-drawer" class="schedule-drawer">
+        <div class="schedule-drawer-inner">
+          <label class="field-group" for="delay-seconds-input">
+            <span class="field-label">5h 刷新后延迟 (秒)</span>
+            <input
+              id="delay-seconds-input"
+              class="num-input"
+              type="number"
+              min="5"
+              max="3600"
+              step="1"
+              value="60"
+            >
+          </label>
+
+          <label class="field-group" for="scan-minutes-input">
+            <span class="field-label">后台巡检间隔 (分钟)</span>
+            <input
+              id="scan-minutes-input"
+              class="num-input"
+              type="number"
+              min="5"
+              max="1440"
+              step="1"
+              value="60"
+            >
+          </label>
+
+          <button id="schedule-save-btn" class="btn btn-primary" type="button">保存并生效</button>
+          <span id="schedule-status" class="schedule-status" aria-live="polite"></span>
+          <div class="schedule-helper">修改后立即生效并重算各卡片的「下次自动预热」时间；CPA 重启后将读取插件配置中的默认值。</div>
         </div>
       </div>
 
@@ -1067,10 +1193,12 @@
           model: 'gpt-6-luna',
           reasoning_effort: 'low',
           prompt: '你好呀~',
-          delay_seconds: 15,
+          delay_seconds: 60,
+          scan_minutes: 60,
           last_scan_at: ''
         },
         autoWarmupUpdating: false,
+        scheduleSaving: false,
         autoRefreshTimer: null,
         loadingList: false,
         batchRunning: false,
@@ -1089,6 +1217,13 @@
         autoWarmupCheckbox: document.getElementById('auto-warmup-checkbox'),
         warmupAllBtn: document.getElementById('warmup-all-btn'),
         refreshBtn: document.getElementById('refresh-btn'),
+        scheduleToggleBtn: document.getElementById('schedule-toggle-btn'),
+        scheduleBtnLabel: document.getElementById('schedule-btn-label'),
+        scheduleDrawer: document.getElementById('schedule-drawer'),
+        delaySecondsInput: document.getElementById('delay-seconds-input'),
+        scanMinutesInput: document.getElementById('scan-minutes-input'),
+        scheduleSaveBtn: document.getElementById('schedule-save-btn'),
+        scheduleStatus: document.getElementById('schedule-status'),
         keyToggleBtn: document.getElementById('key-toggle-btn'),
         keyDot: document.getElementById('key-dot'),
         keyDrawer: document.getElementById('key-drawer'),
@@ -1190,7 +1325,50 @@
         el.keyDot.classList.toggle('configured', hasKey);
       }
 
+      function setScheduleStatus(message, isError) {
+        el.scheduleStatus.textContent = message || '';
+        el.scheduleStatus.classList.toggle('error', Boolean(isError));
+      }
+
+      function updateScheduleControls() {
+        const delay = typeof state.autoWarmup.delay_seconds === 'number' && state.autoWarmup.delay_seconds >= 5
+          ? state.autoWarmup.delay_seconds
+          : 60;
+        const scan = typeof state.autoWarmup.scan_minutes === 'number' && state.autoWarmup.scan_minutes >= 5
+          ? state.autoWarmup.scan_minutes
+          : 60;
+        el.scheduleBtnLabel.textContent = '定时设置 · ' + delay + 's / ' + scan + 'm';
+        if (!el.scheduleDrawer.classList.contains('open')) {
+          el.delaySecondsInput.value = String(delay);
+          el.scanMinutesInput.value = String(scan);
+        }
+      }
+
+      function setScheduleDrawerOpen(open) {
+        if (open) {
+          setKeyDrawerOpen(false);
+          const delay = typeof state.autoWarmup.delay_seconds === 'number' && state.autoWarmup.delay_seconds >= 5
+            ? state.autoWarmup.delay_seconds
+            : 60;
+          const scan = typeof state.autoWarmup.scan_minutes === 'number' && state.autoWarmup.scan_minutes >= 5
+            ? state.autoWarmup.scan_minutes
+            : 60;
+          el.delaySecondsInput.value = String(delay);
+          el.scanMinutesInput.value = String(scan);
+          setScheduleStatus('', false);
+        }
+        el.scheduleDrawer.classList.toggle('open', open);
+        el.scheduleToggleBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
+        if (open) {
+          el.delaySecondsInput.focus();
+        }
+      }
+
       function setKeyDrawerOpen(open, hintText, isError) {
+        if (open) {
+          el.scheduleDrawer.classList.remove('open');
+          el.scheduleToggleBtn.setAttribute('aria-expanded', 'false');
+        }
         el.keyDrawer.classList.toggle('open', open);
         el.keyToggleBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
         if (hintText) {
@@ -1391,8 +1569,9 @@
         const days = Math.floor(totalMins / 1440);
         const hours = Math.floor((totalMins % 1440) / 60);
         const mins = totalMins % 60;
-        if (days > 0) return days + 'd' + hours + 'h';
-        if (hours > 0) return hours + 'h' + mins + 'm';
+        const pad = (n) => String(n).padStart(2, '0');
+        if (days > 0) return days + 'd' + pad(hours) + 'h';
+        if (hours > 0) return hours + 'h' + pad(mins) + 'm';
         return Math.max(1, mins) + 'm';
       }
 
@@ -1841,6 +2020,7 @@
           if (data && data.auto_warmup && typeof data.auto_warmup === 'object') {
             state.autoWarmup = Object.assign({}, state.autoWarmup, data.auto_warmup);
             updateAutoWarmupToggle();
+            updateScheduleControls();
           }
 
           state.auths = (data && Array.isArray(data.auths)) ? data.auths : [];
@@ -2041,6 +2221,84 @@
         }
       }
 
+      async function saveScheduleSettings() {
+        if (state.scheduleSaving) return;
+
+        const delayRaw = el.delaySecondsInput.value.trim();
+        const scanRaw = el.scanMinutesInput.value.trim();
+        const delaySeconds = Number(delayRaw);
+        const scanMinutes = Number(scanRaw);
+
+        if (!Number.isInteger(delaySeconds) || delaySeconds < 5 || delaySeconds > 3600) {
+          setScheduleStatus('延迟秒数需在 5 到 3600 之间', true);
+          el.delaySecondsInput.focus();
+          return;
+        }
+        if (!Number.isInteger(scanMinutes) || scanMinutes < 5 || scanMinutes > 1440) {
+          setScheduleStatus('巡检间隔需在 5 到 1440 分钟之间', true);
+          el.scanMinutesInput.focus();
+          return;
+        }
+
+        state.scheduleSaving = true;
+        el.scheduleSaveBtn.disabled = true;
+        setScheduleStatus('', false);
+
+        const model = getSelectedModel();
+        const reasoningEffort = getSelectedReasoningEffort();
+        const prompt = getSelectedPrompt();
+
+        try {
+          const resp = await fetch(API_AUTO_WARMUP, {
+            method: 'POST',
+            headers: buildAuthHeaders({
+              'Content-Type': 'application/json',
+              Accept: 'application/json'
+            }),
+            body: JSON.stringify({
+              delay_seconds: delaySeconds,
+              scan_minutes: scanMinutes,
+              model: model,
+              reasoning_effort: reasoningEffort,
+              prompt: prompt
+            })
+          });
+
+          const data = await parseJsonSafely(resp);
+
+          if (resp.status === 401 || resp.status === 403) {
+            setKeyDrawerOpen(true, '管理接口鉴权失败（HTTP ' + resp.status + '），请更新 Management Key 后重试。', true);
+            showBanner('鉴权失败（HTTP ' + resp.status + '）：无法保存定时设置。');
+            return;
+          }
+
+          if (!resp.ok || (data && data.ok === false)) {
+            const errMsg = (data && (data.error || data.message || data._rawText)) || ('HTTP ' + resp.status);
+            setScheduleStatus('保存失败：' + errMsg, true);
+            return;
+          }
+
+          if (data && data.auto_warmup && typeof data.auto_warmup === 'object') {
+            state.autoWarmup = Object.assign({}, state.autoWarmup, data.auto_warmup);
+          } else {
+            state.autoWarmup.delay_seconds = delaySeconds;
+            state.autoWarmup.scan_minutes = scanMinutes;
+          }
+
+          el.delaySecondsInput.value = String(state.autoWarmup.delay_seconds);
+          el.scanMinutesInput.value = String(state.autoWarmup.scan_minutes);
+          updateAutoWarmupToggle();
+          updateScheduleControls();
+          setScheduleStatus('已保存并生效', false);
+          loadAuths();
+        } catch (err) {
+          setScheduleStatus('网络异常：' + (err && err.message ? err.message : String(err)), true);
+        } finally {
+          state.scheduleSaving = false;
+          el.scheduleSaveBtn.disabled = false;
+        }
+      }
+
       // Event bindings
       el.modelSelect.addEventListener('change', () => {
         if (el.modelSelect.value === CUSTOM_MODEL_VALUE) {
@@ -2120,6 +2378,29 @@
         loadAuths();
       });
 
+      el.scheduleToggleBtn.addEventListener('click', () => {
+        const isOpen = el.scheduleDrawer.classList.contains('open');
+        setScheduleDrawerOpen(!isOpen);
+      });
+
+      el.scheduleSaveBtn.addEventListener('click', () => {
+        saveScheduleSettings();
+      });
+
+      el.delaySecondsInput.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          saveScheduleSettings();
+        }
+      });
+
+      el.scanMinutesInput.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          saveScheduleSettings();
+        }
+      });
+
       el.keyToggleBtn.addEventListener('click', () => {
         const isOpen = el.keyDrawer.classList.contains('open');
         setKeyDrawerOpen(!isOpen);
@@ -2165,6 +2446,7 @@
       initEffortSelect();
       initPromptInput();
       updateAutoWarmupToggle();
+      updateScheduleControls();
       updateModelDatalist();
       updateWarmupAllButton();
       loadAuths();
