@@ -1,7 +1,9 @@
 package warmup
 
 import (
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -183,6 +185,48 @@ type codexAuthFileJSON struct {
 	IDToken     string `json:"id_token"`
 	ProxyURL    string `json:"proxy_url"`
 	ProxyURLAlt string `json:"proxy-url"`
+}
+
+// IsAuthRevokedError reports whether an HTTP status or error message indicates an invalidated/revoked OAuth token.
+func IsAuthRevokedError(statusCode int, errText string) bool {
+	if statusCode == http.StatusUnauthorized || statusCode == http.StatusForbidden {
+		return true
+	}
+	lower := strings.ToLower(errText)
+	return strings.Contains(lower, "token_revoked") ||
+		strings.Contains(lower, "invalidated oauth token") ||
+		strings.Contains(lower, "invalid_grant") ||
+		strings.Contains(lower, "account_deactivated")
+}
+
+// IsRateLimitError reports whether an HTTP status or error message indicates quota/rate-limit exhaustion.
+func IsRateLimitError(statusCode int, errText string) bool {
+	if statusCode == http.StatusTooManyRequests {
+		return true
+	}
+	return strings.Contains(strings.ToLower(errText), "usage_limit_reached")
+}
+
+// TokenFingerprint returns a local SHA-256 hex prefix of the auth file's OAuth access_token
+// using only host.auth.get (zero outbound HTTP calls) so re-login can be detected cleanly.
+func TokenFingerprint(host HostUsageClient, authIndex string) string {
+	if host == nil || strings.TrimSpace(authIndex) == "" {
+		return ""
+	}
+	authResp, err := host.GetAuthFile(authIndex)
+	if err != nil || len(authResp.JSON) == 0 {
+		return ""
+	}
+	var creds codexAuthFileJSON
+	if err := json.Unmarshal(authResp.JSON, &creds); err != nil {
+		return ""
+	}
+	tok := strings.TrimSpace(creds.AccessToken)
+	if tok == "" {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(tok))
+	return hex.EncodeToString(sum[:8])
 }
 
 // FetchCodexUsage fetches the Codex 5h & weekly usage snapshot for authIndex.

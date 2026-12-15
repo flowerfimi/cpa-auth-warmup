@@ -44,7 +44,7 @@ func TestParseConfigYAML(t *testing.T) {
 		if err != nil {
 			t.Fatalf("ParseConfigYAML(nil) failed: %v", err)
 		}
-		if cfg.CPABaseURL != DefaultBaseURL || cfg.Endpoint != DefaultEndpoint || cfg.DefaultModel != DefaultModel || cfg.DefaultReasoningEffort != DefaultReasoningEffort || cfg.Prompt != FixedPrompt || cfg.UserAgent != DefaultUserAgent || cfg.Originator != DefaultOriginator || cfg.TimeoutSeconds != DefaultTimeoutSeconds {
+		if cfg.CPABaseURL != DefaultBaseURL || cfg.Endpoint != DefaultEndpoint || cfg.DefaultModel != DefaultModel || cfg.DefaultReasoningEffort != DefaultReasoningEffort || cfg.Prompt != DefaultPrompt || cfg.Instructions != DefaultInstructions() || cfg.UserAgent != DefaultUserAgent || cfg.Originator != DefaultOriginator || cfg.TimeoutSeconds != DefaultTimeoutSeconds || cfg.AutoWarmupJitterSeconds != DefaultAutoWarmupJitterSeconds {
 			t.Fatalf("unexpected defaults: %+v", cfg)
 		}
 	})
@@ -256,8 +256,8 @@ func TestHandleListAuths(t *testing.T) {
 	if parsed.DefaultReasoningEffort != DefaultReasoningEffort {
 		t.Fatalf("expected default_reasoning_effort=%q, got %q", DefaultReasoningEffort, parsed.DefaultReasoningEffort)
 	}
-	if parsed.Prompt != FixedPrompt {
-		t.Fatalf("expected prompt=%q, got %q", FixedPrompt, parsed.Prompt)
+	if parsed.Prompt != DefaultPrompt {
+		t.Fatalf("expected prompt=%q, got %q", DefaultPrompt, parsed.Prompt)
 	}
 	if len(parsed.Auths) != 2 {
 		t.Fatalf("expected 2 auths, got %d", len(parsed.Auths))
@@ -384,8 +384,27 @@ func TestHandleTriggerResponsesLoopbackAndInterceptor(t *testing.T) {
 	if err := json.Unmarshal(upstreamReceivedBody, &sentPayload); err != nil {
 		t.Fatalf("unmarshal sent payload failed: %v", err)
 	}
-	if sentPayload["model"] != DefaultModel || sentPayload["input"] != FixedPrompt || sentPayload["stream"] != true || sentPayload["store"] != false {
+	if sentPayload["model"] != DefaultModel || sentPayload["stream"] != true || sentPayload["store"] != false {
 		t.Fatalf("unexpected /v1/responses payload: %+v", sentPayload)
+	}
+	if instr, ok := sentPayload["instructions"].(string); !ok || strings.TrimSpace(instr) == "" {
+		t.Fatalf("expected non-empty Codex instructions, got %#v", sentPayload["instructions"])
+	}
+	inputArr, ok := sentPayload["input"].([]any)
+	if !ok || len(inputArr) != 1 {
+		t.Fatalf("expected structured input array, got %#v", sentPayload["input"])
+	}
+	if sentPayload["tool_choice"] != "auto" || sentPayload["parallel_tool_calls"] != true {
+		t.Fatalf("expected tool_choice=auto and parallel_tool_calls=true, got %+v", sentPayload)
+	}
+	if tools, ok := sentPayload["tools"].([]any); !ok || len(tools) == 0 {
+		t.Fatalf("expected Codex tools declaration, got %#v", sentPayload["tools"])
+	}
+	if inc, ok := sentPayload["include"].([]any); !ok || len(inc) != 1 || inc[0] != "reasoning.encrypted_content" {
+		t.Fatalf("expected include=[reasoning.encrypted_content], got %#v", sentPayload["include"])
+	}
+	if textObj, ok := sentPayload["text"].(map[string]any); !ok || textObj["verbosity"] != "low" {
+		t.Fatalf("expected text.verbosity=low, got %#v", sentPayload["text"])
 	}
 	if sentPayload["prompt_cache_key"] != sessionID {
 		t.Fatalf("expected prompt_cache_key=%q to match Session-Id, got %#v", sessionID, sentPayload["prompt_cache_key"])
@@ -394,8 +413,8 @@ func TestHandleTriggerResponsesLoopbackAndInterceptor(t *testing.T) {
 		t.Fatalf("expected service_tier omitted, got %#v", sentPayload["service_tier"])
 	}
 	reasoning, ok := sentPayload["reasoning"].(map[string]any)
-	if !ok || reasoning["effort"] != DefaultReasoningEffort {
-		t.Fatalf("expected default reasoning.effort=%q, got %+v", DefaultReasoningEffort, sentPayload["reasoning"])
+	if !ok || reasoning["effort"] != DefaultReasoningEffort || reasoning["summary"] != "auto" {
+		t.Fatalf("expected default reasoning={effort:%q, summary:auto}, got %+v", DefaultReasoningEffort, sentPayload["reasoning"])
 	}
 	if store.Len() != 0 {
 		t.Fatalf("expected 0 nonces left in store, got %d", store.Len())
@@ -554,12 +573,18 @@ func TestHandleTriggerReasoningEffortOptions(t *testing.T) {
 		var inputs []string
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			var p struct {
-				Input string `json:"input"`
+				Input []struct {
+					Content []struct {
+						Text string `json:"text"`
+					} `json:"content"`
+				} `json:"input"`
 			}
 			if err := json.NewDecoder(r.Body).Decode(&p); err != nil {
 				t.Errorf("decode failed: %v", err)
 			}
-			inputs = append(inputs, p.Input)
+			if len(p.Input) > 0 && len(p.Input[0].Content) > 0 {
+				inputs = append(inputs, p.Input[0].Content[0].Text)
+			}
 			w.Header().Set("Content-Type", "text/event-stream")
 			_, _ = w.Write([]byte("event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"output_text\":\"ok\"}}\n\n"))
 		}))
@@ -581,8 +606,18 @@ func TestHandleTriggerReasoningEffortOptions(t *testing.T) {
 			Body:   []byte(`{"auth_index":"a1","prompt":"   "}`),
 		})
 
-		if len(inputs) != 2 || inputs[0] != "hello custom" || inputs[1] != FixedPrompt {
-			t.Fatalf("expected [hello custom, %s], got %v", FixedPrompt, inputs)
+		if len(inputs) != 2 || inputs[0] != "hello custom" {
+			t.Fatalf("expected first input 'hello custom', got %v", inputs)
+		}
+		validFallback := false
+		for _, cand := range splitPromptCandidates(DefaultPrompt) {
+			if inputs[1] == cand {
+				validFallback = true
+				break
+			}
+		}
+		if !validFallback {
+			t.Fatalf("expected fallback input from DefaultPrompt candidates, got %q", inputs[1])
 		}
 	})
 }
@@ -606,7 +641,14 @@ func TestHandleTriggerChatCompletions(t *testing.T) {
 		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
 			t.Errorf("decode payload failed: %v", err)
 		}
-		if payload.Model != "gpt-5.4" || payload.Stream || len(payload.Messages) != 1 || payload.Messages[0].Content != FixedPrompt {
+		validPrompt := false
+		for _, cand := range splitPromptCandidates(DefaultPrompt) {
+			if len(payload.Messages) == 1 && payload.Messages[0].Content == cand {
+				validPrompt = true
+				break
+			}
+		}
+		if payload.Model != "gpt-5.4" || payload.Stream || !validPrompt {
 			t.Errorf("unexpected chat payload: %+v", payload)
 		}
 		w.Header().Set("Content-Type", "application/json")

@@ -132,6 +132,7 @@ func TestSchedulerActiveWindowZeroPercentDoesNotTrigger(t *testing.T) {
 	cfg := DefaultConfig()
 	cfg.AutoWarmupEnabled = true
 	cfg.AutoWarmupDelaySeconds = 15
+	cfg.AutoWarmupJitterSeconds = 0
 
 	authClient := stubHostAuthClient{
 		files: []abi.HostAuthFileEntry{
@@ -146,7 +147,8 @@ func TestSchedulerActiveWindowZeroPercentDoesNotTrigger(t *testing.T) {
 	})
 	s.now = func() time.Time { return now }
 	s.stagger = 0
-	s.postWarmupRefreshDelay = 0
+	s.triggerStaggerMin = 0
+	s.triggerStaggerMax = 0
 	s.usageFetcher = func(authIndex, userAgent, originator string, timeout time.Duration) (*WhamUsageSnapshot, error) {
 		return &WhamUsageSnapshot{
 			Allowed:      true,
@@ -197,6 +199,7 @@ func TestSchedulerIdleWindowTriggersOnceAndRespectsCooldown(t *testing.T) {
 	cfg := DefaultConfig()
 	cfg.AutoWarmupEnabled = true
 	cfg.AutoWarmupDelaySeconds = 15
+	cfg.AutoWarmupJitterSeconds = 0
 
 	authClient := stubHostAuthClient{
 		files: []abi.HostAuthFileEntry{
@@ -214,7 +217,8 @@ func TestSchedulerIdleWindowTriggersOnceAndRespectsCooldown(t *testing.T) {
 	})
 	s.now = func() time.Time { return now }
 	s.stagger = 0
-	s.postWarmupRefreshDelay = 0
+	s.triggerStaggerMin = 0
+	s.triggerStaggerMax = 0
 	s.usageFetcher = func(authIndex, userAgent, originator string, timeout time.Duration) (*WhamUsageSnapshot, error) {
 		if authIndex == "codex-idle-nil" {
 			return &WhamUsageSnapshot{
@@ -239,8 +243,8 @@ func TestSchedulerIdleWindowTriggersOnceAndRespectsCooldown(t *testing.T) {
 		t.Fatalf("expected 1 trigger each, got %+v", triggered)
 	}
 	for _, p := range seenPrompts {
-		if p != FixedPrompt {
-			t.Fatalf("expected default prompt %q, got %q", FixedPrompt, p)
+		if p != DefaultPrompt {
+			t.Fatalf("expected default prompt %q, got %q", DefaultPrompt, p)
 		}
 	}
 
@@ -281,7 +285,8 @@ func TestSchedulerSafetyGuardsSkipIneligible(t *testing.T) {
 	})
 	s.now = func() time.Time { return now }
 	s.stagger = 0
-	s.postWarmupRefreshDelay = 0
+	s.triggerStaggerMin = 0
+	s.triggerStaggerMax = 0
 	s.usageFetcher = func(authIndex, userAgent, originator string, timeout time.Duration) (*WhamUsageSnapshot, error) {
 		switch authIndex {
 		case "weekly-full":
@@ -320,11 +325,13 @@ func TestSchedulerErrorBackoffPreventsSpam(t *testing.T) {
 	var triggers int32
 	s := NewScheduler(cfg, authClient, nil, func(authIndex, model, effort, prompt string) TriggerResponse {
 		atomic.AddInt32(&triggers, 1)
-		return TriggerResponse{OK: false, StatusCode: 429, Error: "rate limited"}
+		return TriggerResponse{OK: false, StatusCode: 500, Error: "upstream timeout"}
 	})
 	s.now = func() time.Time { return now }
+	s.randDur = func(min, max time.Duration) time.Duration { return max } // deterministic 5m, 15m, 30m
 	s.stagger = 0
-	s.postWarmupRefreshDelay = 0
+	s.triggerStaggerMin = 0
+	s.triggerStaggerMax = 0
 	s.usageFetcher = func(authIndex, userAgent, originator string, timeout time.Duration) (*WhamUsageSnapshot, error) {
 		return &WhamUsageSnapshot{Allowed: true, PrimaryWindow: nil}, nil
 	}
@@ -512,11 +519,11 @@ func TestAutoWarmupRuntimeTimingUpdateAndValidation(t *testing.T) {
 	// Seed cached quota synchronously.
 	s.EnsureFreshQuotas(authClient.files)
 
-	// Update delay_seconds=30, scan_minutes=10 and enable auto-warmup.
+	// Update delay_seconds=30, jitter_seconds=0, scan_minutes=10 and enable auto-warmup.
 	resp := h.HandleManagement(abi.ManagementRequest{
 		Method: http.MethodPost,
 		Path:   "/v0/management/plugins/cpa-auth-warmup/auto-warmup",
-		Body:   []byte(`{"enabled":true,"delay_seconds":30,"scan_minutes":10}`),
+		Body:   []byte(`{"enabled":true,"delay_seconds":30,"jitter_seconds":0,"scan_minutes":10}`),
 	})
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("expected 200, got %d: %s", resp.StatusCode, string(resp.Body))
@@ -525,8 +532,8 @@ func TestAutoWarmupRuntimeTimingUpdateAndValidation(t *testing.T) {
 	if err := json.Unmarshal(resp.Body, &out); err != nil {
 		t.Fatalf("unmarshal failed: %v", err)
 	}
-	if !out.OK || out.AutoWarmup.DelaySeconds != 30 || out.AutoWarmup.ScanMinutes != 10 {
-		t.Fatalf("expected delay_seconds=30 scan_minutes=10, got %+v", out.AutoWarmup)
+	if !out.OK || out.AutoWarmup.DelaySeconds != 30 || out.AutoWarmup.JitterSeconds != 0 || out.AutoWarmup.ScanMinutes != 10 {
+		t.Fatalf("expected delay_seconds=30 jitter_seconds=0 scan_minutes=10, got %+v", out.AutoWarmup)
 	}
 
 	// Cached account's NextAutoWarmupAt must immediately shift to resetAt + 30s.
@@ -536,10 +543,12 @@ func TestAutoWarmupRuntimeTimingUpdateAndValidation(t *testing.T) {
 		t.Fatalf("expected NextAutoWarmupAt=%s, got %+v", expectedNext, q)
 	}
 
-	// Out-of-range delay_seconds and scan_minutes must return HTTP 400.
+	// Out-of-range delay_seconds, jitter_seconds, and scan_minutes must return HTTP 400.
 	for _, badBody := range []string{
 		`{"delay_seconds":2}`,
 		`{"delay_seconds":3601}`,
+		`{"jitter_seconds":-1}`,
+		`{"jitter_seconds":3601}`,
 		`{"scan_minutes":1}`,
 		`{"scan_minutes":1441}`,
 	} {
@@ -562,6 +571,7 @@ func TestSchedulerWeeklyOnlyAndDualWindowCases(t *testing.T) {
 		cfg := DefaultConfig()
 		cfg.AutoWarmupEnabled = true
 		cfg.AutoWarmupDelaySeconds = 60
+		cfg.AutoWarmupJitterSeconds = 0
 
 		authClient := stubHostAuthClient{
 			files: []abi.HostAuthFileEntry{{AuthIndex: "weekly-only", Provider: "codex"}},
@@ -575,7 +585,8 @@ func TestSchedulerWeeklyOnlyAndDualWindowCases(t *testing.T) {
 		})
 		s.now = func() time.Time { return now }
 		s.stagger = 0
-		s.postWarmupRefreshDelay = 0
+		s.triggerStaggerMin = 0
+	s.triggerStaggerMax = 0
 		s.usageFetcher = func(authIndex, userAgent, originator string, timeout time.Duration) (*WhamUsageSnapshot, error) {
 			// OpenAI puts the 7d window in primary_window with secondary_window == nil.
 			if weeklyActive {
@@ -630,6 +641,7 @@ func TestSchedulerWeeklyOnlyAndDualWindowCases(t *testing.T) {
 		cfg := DefaultConfig()
 		cfg.AutoWarmupEnabled = true
 		cfg.AutoWarmupDelaySeconds = 60
+		cfg.AutoWarmupJitterSeconds = 0
 
 		authClient := stubHostAuthClient{
 			files: []abi.HostAuthFileEntry{{AuthIndex: "dual-1", Provider: "codex"}},
@@ -642,7 +654,8 @@ func TestSchedulerWeeklyOnlyAndDualWindowCases(t *testing.T) {
 		})
 		s.now = func() time.Time { return now }
 		s.stagger = 0
-		s.postWarmupRefreshDelay = 0
+		s.triggerStaggerMin = 0
+	s.triggerStaggerMax = 0
 		// Simulate 5h warmup happened 2h ago (within 4h30m 5h cooldown, but weekly cooldown is independent!).
 		s.states["dual-1"] = &accountScheduleState{
 			seenFiveHourWindow: true,
@@ -687,6 +700,7 @@ func TestSchedulerWeeklyOnlyAndDualWindowCases(t *testing.T) {
 		cfg := DefaultConfig()
 		cfg.AutoWarmupEnabled = true
 		cfg.AutoWarmupDelaySeconds = 60
+		cfg.AutoWarmupJitterSeconds = 0
 
 		authClient := stubHostAuthClient{
 			files: []abi.HostAuthFileEntry{{AuthIndex: "dual-5h-full", Provider: "codex"}},
@@ -699,7 +713,8 @@ func TestSchedulerWeeklyOnlyAndDualWindowCases(t *testing.T) {
 		})
 		s.now = func() time.Time { return now }
 		s.stagger = 0
-		s.postWarmupRefreshDelay = 0
+		s.triggerStaggerMin = 0
+	s.triggerStaggerMax = 0
 		s.usageFetcher = func(authIndex, userAgent, originator string, timeout time.Duration) (*WhamUsageSnapshot, error) {
 			return &WhamUsageSnapshot{
 				Allowed: true,
@@ -736,6 +751,7 @@ func TestSchedulerWeeklyOnlyAndDualWindowCases(t *testing.T) {
 		cfg := DefaultConfig()
 		cfg.AutoWarmupEnabled = true
 		cfg.AutoWarmupDelaySeconds = 60
+		cfg.AutoWarmupJitterSeconds = 0
 
 		authClient := stubHostAuthClient{
 			files: []abi.HostAuthFileEntry{{AuthIndex: "dual-weekly-full", Provider: "codex"}},
@@ -748,7 +764,8 @@ func TestSchedulerWeeklyOnlyAndDualWindowCases(t *testing.T) {
 		})
 		s.now = func() time.Time { return now }
 		s.stagger = 0
-		s.postWarmupRefreshDelay = 0
+		s.triggerStaggerMin = 0
+	s.triggerStaggerMax = 0
 		s.usageFetcher = func(authIndex, userAgent, originator string, timeout time.Duration) (*WhamUsageSnapshot, error) {
 			return &WhamUsageSnapshot{
 				Allowed: true,
@@ -829,7 +846,8 @@ func TestStaleCooldownNormalizationResetAndAsyncRefresh(t *testing.T) {
 		})
 		s.now = func() time.Time { return now }
 		s.stagger = 0
-		s.postWarmupRefreshDelay = 0
+		s.triggerStaggerMin = 0
+	s.triggerStaggerMax = 0
 		s.usageFetcher = func(authIndex, userAgent, originator string, timeout time.Duration) (*WhamUsageSnapshot, error) {
 			return &WhamUsageSnapshot{
 				Allowed:       true,
@@ -874,7 +892,8 @@ func TestStaleCooldownNormalizationResetAndAsyncRefresh(t *testing.T) {
 		})
 		s.now = func() time.Time { return now }
 		s.stagger = 0
-		s.postWarmupRefreshDelay = 0
+		s.triggerStaggerMin = 0
+	s.triggerStaggerMax = 0
 		s.usageFetcher = func(authIndex, userAgent, originator string, timeout time.Duration) (*WhamUsageSnapshot, error) {
 			return &WhamUsageSnapshot{
 				Allowed: true,
@@ -912,6 +931,7 @@ func TestStaleCooldownNormalizationResetAndAsyncRefresh(t *testing.T) {
 		cfg := DefaultConfig()
 		cfg.AutoWarmupEnabled = true
 		cfg.AutoWarmupDelaySeconds = 60
+		cfg.AutoWarmupJitterSeconds = 0
 		cfg.AutoWarmupScanMinutes = 60
 
 		s := NewScheduler(cfg, authClient, nil, func(authIndex, model, effort, prompt string) TriggerResponse {
@@ -1022,6 +1042,208 @@ func TestStaleCooldownNormalizationResetAndAsyncRefresh(t *testing.T) {
 				t.Fatal("timed out waiting for quota_refreshing to become false")
 			}
 			time.Sleep(10 * time.Millisecond)
+		}
+	})
+}
+
+func TestV040HardeningCircuitBreakerRetryAndZeroDoubleTap(t *testing.T) {
+	t.Run("401 token_revoked trips circuit breaker and auto-recovers on token fingerprint change", func(t *testing.T) {
+		now := time.Date(2026, 12, 16, 6, 0, 0, 0, time.UTC)
+		cfg := DefaultConfig()
+		cfg.AutoWarmupEnabled = true
+		cfg.AutoWarmupJitterSeconds = 0
+
+		authClient := stubHostAuthClient{
+			files: []abi.HostAuthFileEntry{{AuthIndex: "revoked-1", Provider: "codex"}},
+		}
+
+		currentFP := "fp-old-token"
+		var usageCalls int32
+		var triggers int32
+		s := NewScheduler(cfg, authClient, nil, func(authIndex, model, effort, prompt string) TriggerResponse {
+			atomic.AddInt32(&triggers, 1)
+			return TriggerResponse{OK: true, StatusCode: 200}
+		})
+		s.now = func() time.Time { return now }
+		s.stagger = 0
+		s.triggerStaggerMin = 0
+		s.triggerStaggerMax = 0
+		s.tokenFPFn = func(authIndex string) string { return currentFP }
+		s.usageFetcher = func(authIndex, userAgent, originator string, timeout time.Duration) (*WhamUsageSnapshot, error) {
+			atomic.AddInt32(&usageCalls, 1)
+			if currentFP == "fp-old-token" {
+				return nil, &UsageHTTPError{StatusCode: http.StatusUnauthorized, Body: "token_revoked"}
+			}
+			return &WhamUsageSnapshot{Allowed: true, PrimaryWindow: nil}, nil
+		}
+
+		// Pass 1: hits 401 -> trips circuit breaker.
+		s.RunOnce(context.Background())
+		if atomic.LoadInt32(&usageCalls) != 1 || atomic.LoadInt32(&triggers) != 0 {
+			t.Fatalf("expected 1 usage call and 0 triggers, got usage=%d triggers=%d", usageCalls, triggers)
+		}
+		q := s.QuotaFor("revoked-1")
+		if q == nil || !q.AutoWarmupPaused || q.AutoWarmupPauseReason != pauseReasonTokenRevoked {
+			t.Fatalf("expected token_revoked pause state, got %+v", q)
+		}
+
+		// Pass 2 (2 hours later, same token): ZERO outbound usage or trigger calls!
+		now = now.Add(2 * time.Hour)
+		s.RunOnce(context.Background())
+		if atomic.LoadInt32(&usageCalls) != 1 || atomic.LoadInt32(&triggers) != 0 {
+			t.Fatalf("circuit breaker must block all outbound calls until re-login, got usage=%d triggers=%d", usageCalls, triggers)
+		}
+
+		// Simulate user re-login -> local token fingerprint changes -> auto-recovers and triggers!
+		currentFP = "fp-new-token"
+		s.RunOnce(context.Background())
+		if atomic.LoadInt32(&usageCalls) != 2 || atomic.LoadInt32(&triggers) != 1 {
+			t.Fatalf("expected auto-recovery on token change, got usage=%d triggers=%d", usageCalls, triggers)
+		}
+		qAfter := s.QuotaFor("revoked-1")
+		if qAfter == nil || qAfter.AutoWarmupPaused {
+			t.Fatalf("expected pause cleared after recovery, got %+v", qAfter)
+		}
+	})
+
+	t.Run("transient failures stop after 3 attempts and clear when window becomes active", func(t *testing.T) {
+		now := time.Date(2026, 12, 16, 6, 0, 0, 0, time.UTC)
+		cfg := DefaultConfig()
+		cfg.AutoWarmupEnabled = true
+		cfg.AutoWarmupJitterSeconds = 0
+
+		authClient := stubHostAuthClient{
+			files: []abi.HostAuthFileEntry{{AuthIndex: "flaky-1", Provider: "codex"}},
+		}
+
+		var triggers int32
+		windowNowActive := false
+		s := NewScheduler(cfg, authClient, nil, func(authIndex, model, effort, prompt string) TriggerResponse {
+			atomic.AddInt32(&triggers, 1)
+			return TriggerResponse{OK: false, StatusCode: 502, Error: "upstream failed"}
+		})
+		s.now = func() time.Time { return now }
+		s.randDur = func(min, max time.Duration) time.Duration { return max }
+		s.stagger = 0
+		s.triggerStaggerMin = 0
+		s.triggerStaggerMax = 0
+		s.usageFetcher = func(authIndex, userAgent, originator string, timeout time.Duration) (*WhamUsageSnapshot, error) {
+			if windowNowActive {
+				return &WhamUsageSnapshot{
+					Allowed: true,
+					PrimaryWindow: &WhamWindow{
+						UsedPercent:        5,
+						LimitWindowSeconds: 18000,
+						ResetAfterSeconds:  14400,
+						ResetAt:            now.Add(4 * time.Hour).Unix(),
+					},
+				}, nil
+			}
+			return &WhamUsageSnapshot{Allowed: true, PrimaryWindow: nil}, nil
+		}
+
+		// Failure 1 -> backoff 5m.
+		s.RunOnce(context.Background())
+		now = now.Add(6 * time.Minute)
+		// Failure 2 -> backoff 15m.
+		s.RunOnce(context.Background())
+		now = now.Add(16 * time.Minute)
+		// Failure 3 -> pauses this cycle.
+		s.RunOnce(context.Background())
+		if atomic.LoadInt32(&triggers) != 3 {
+			t.Fatalf("expected 3 attempts before pause, got %d", triggers)
+		}
+		q := s.QuotaFor("flaky-1")
+		if q == nil || !q.AutoWarmupPaused || q.AutoWarmupPauseReason != pauseReasonTransientFailures {
+			t.Fatalf("expected transient pause after 3 failures, got %+v", q)
+		}
+
+		// 1 hour later: still paused -> zero 4th attempt.
+		now = now.Add(1 * time.Hour)
+		s.RunOnce(context.Background())
+		if atomic.LoadInt32(&triggers) != 3 {
+			t.Fatalf("expected no 4th attempt while cycle paused, got %d", triggers)
+		}
+
+		// Normal traffic activates the window -> pause clears automatically.
+		windowNowActive = true
+		now = now.Add(2 * time.Hour)
+		s.RunOnce(context.Background())
+		qCleared := s.QuotaFor("flaky-1")
+		if qCleared == nil || qCleared.AutoWarmupPaused {
+			t.Fatalf("expected pause cleared once window becomes active, got %+v", qCleared)
+		}
+	})
+
+	t.Run("429 usage_limit_reached schedules reset instead of burning transient retries", func(t *testing.T) {
+		now := time.Date(2026, 12, 16, 6, 0, 0, 0, time.UTC)
+		retryAt := now.Add(45 * time.Minute)
+		cfg := DefaultConfig()
+		cfg.AutoWarmupEnabled = true
+		cfg.AutoWarmupDelaySeconds = 60
+		cfg.AutoWarmupJitterSeconds = 0
+
+		authClient := stubHostAuthClient{
+			files: []abi.HostAuthFileEntry{{AuthIndex: "rl-1", Provider: "codex", NextRetryAfter: retryAt.Format(time.RFC3339)}},
+		}
+
+		var triggers int32
+		s := NewScheduler(cfg, authClient, nil, func(authIndex, model, effort, prompt string) TriggerResponse {
+			atomic.AddInt32(&triggers, 1)
+			return TriggerResponse{OK: false, StatusCode: 429, Error: "usage_limit_reached"}
+		})
+		s.now = func() time.Time { return now }
+		s.stagger = 0
+		s.triggerStaggerMin = 0
+		s.triggerStaggerMax = 0
+		s.usageFetcher = func(authIndex, userAgent, originator string, timeout time.Duration) (*WhamUsageSnapshot, error) {
+			return &WhamUsageSnapshot{Allowed: true, PrimaryWindow: nil}, nil
+		}
+
+		nextWake := s.RunOnce(context.Background())
+		expected := retryAt.Add(60 * time.Second)
+		if !nextWake.Equal(expected) {
+			t.Fatalf("expected 429 nextWake=%s, got %s", expected.Format(time.RFC3339), nextWake.Format(time.RFC3339))
+		}
+		if s.states["rl-1"].cycleRetryCount != 0 {
+			t.Fatalf("429 must not burn transient cycleRetryCount, got %d", s.states["rl-1"].cycleRetryCount)
+		}
+	})
+
+	t.Run("zero post-warmup wham/usage double-tap and per-account random jitter", func(t *testing.T) {
+		now := time.Date(2026, 12, 16, 6, 0, 0, 0, time.UTC)
+		cfg := DefaultConfig()
+		cfg.AutoWarmupEnabled = true
+		cfg.AutoWarmupDelaySeconds = 60
+		cfg.AutoWarmupJitterSeconds = 180
+
+		authClient := stubHostAuthClient{
+			files: []abi.HostAuthFileEntry{{AuthIndex: "jitter-1", Provider: "codex"}},
+		}
+
+		var usageCalls int32
+		s := NewScheduler(cfg, authClient, nil, func(authIndex, model, effort, prompt string) TriggerResponse {
+			return TriggerResponse{OK: true, StatusCode: 200}
+		})
+		s.now = func() time.Time { return now }
+		s.randDur = func(min, max time.Duration) time.Duration { return 120 * time.Second }
+		s.stagger = 0
+		s.triggerStaggerMin = 0
+		s.triggerStaggerMax = 0
+		s.usageFetcher = func(authIndex, userAgent, originator string, timeout time.Duration) (*WhamUsageSnapshot, error) {
+			atomic.AddInt32(&usageCalls, 1)
+			return &WhamUsageSnapshot{Allowed: true, PrimaryWindow: nil}, nil
+		}
+
+		s.RunOnce(context.Background())
+		// Exactly 1 pre-warmup wham/usage check, ZERO post-warmup double-tap!
+		if atomic.LoadInt32(&usageCalls) != 1 {
+			t.Fatalf("expected exactly 1 usage call (zero post-warmup double-tap), got %d", usageCalls)
+		}
+		q := s.QuotaFor("jitter-1")
+		expectedNext := now.Add(5*time.Hour + 60*time.Second + 120*time.Second).Format(time.RFC3339)
+		if q == nil || !q.WindowActive || q.NextAutoWarmupAt != expectedNext {
+			t.Fatalf("expected optimistic active window + nextAutoWarmupAt=%s, got %+v", expectedNext, q)
 		}
 	})
 }

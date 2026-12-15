@@ -1,8 +1,11 @@
 package warmup
 
 import (
+	"crypto/rand"
+	_ "embed"
 	"encoding/json"
 	"fmt"
+	"math/big"
 	"os"
 	"strconv"
 	"strings"
@@ -11,26 +14,33 @@ import (
 	"cpa-auth-warmup/internal/abi"
 )
 
+//go:embed codex_instructions.txt
+var embeddedCodexInstructions string
+
 const (
 	PluginID      = "cpa-auth-warmup"
-	PluginVersion = "0.3.2"
+	PluginVersion = "0.4.0"
 
-	DefaultModel           = "gpt-6-luna"
-	DefaultReasoningEffort = "low"
-	DefaultUserAgent       = "Codex Desktop/0.177.1 (Ubuntu 24.4.0; x86_64) unknown (Codex Desktop; 26.1212.32238)"
-	DefaultOriginator      = "Codex Desktop"
-	DefaultUsageUserAgent  = "codex-tui/0.154.0 (Mac OS 26.5.2; arm64) iTerm.app/3.6.11 (codex-tui; 0.154.0)"
-	DefaultUsageOriginator = "codex-tui"
-	FixedPrompt            = "你好呀~"
-	DefaultBaseURL        = "http://127.0.0.1:8317"
-	EndpointResponses     = "/v1/responses"
-	EndpointChatComplete  = "/v1/chat/completions"
-	DefaultEndpoint       = EndpointResponses
+	DefaultModel                  = "gpt-6-luna"
+	DefaultReasoningEffort        = "low"
+	DefaultUserAgent              = "Codex Desktop/0.177.1 (Ubuntu 24.4.0; x86_64) unknown (Codex Desktop; 26.1212.32238)"
+	DefaultOriginator             = "Codex Desktop"
+	DefaultUsageUserAgent         = "codex-tui/0.154.0 (Mac OS 26.5.2; arm64) iTerm.app/3.6.11 (codex-tui; 0.154.0)"
+	DefaultUsageOriginator        = "codex-tui"
+	FixedPrompt                   = "你好呀~"
+	DefaultPrompt                 = "你好呀~|嗨，你好呀~|早呀~|晚上好呀~|好久不见~"
+	DefaultBaseURL                = "http://127.0.0.1:8317"
+	EndpointResponses             = "/v1/responses"
+	EndpointChatComplete          = "/v1/chat/completions"
+	DefaultEndpoint               = EndpointResponses
 	DefaultTimeoutSeconds         = 60
 	DefaultAutoWarmupEnabled      = false
 	DefaultAutoWarmupDelaySeconds = 60
 	MinAutoWarmupDelaySeconds     = 5
 	MaxAutoWarmupDelaySeconds     = 3600
+	DefaultAutoWarmupJitterSeconds = 180
+	MinAutoWarmupJitterSeconds     = 0
+	MaxAutoWarmupJitterSeconds     = 3600
 	DefaultAutoWarmupScanMinutes  = 60
 	MinAutoWarmupScanMinutes      = 5
 	MaxAutoWarmupScanMinutes      = 1440
@@ -43,39 +53,77 @@ const (
 
 // Config holds runtime settings parsed from CPA's plugins.configs.cpa-auth-warmup block.
 type Config struct {
-	CPABaseURL             string `json:"cpa_base_url"`
-	APIKey                 string `json:"api_key"`
-	Endpoint               string `json:"endpoint"`
-	DefaultModel           string `json:"default_model"`
-	DefaultReasoningEffort string `json:"default_reasoning_effort"`
-	Prompt                 string `json:"prompt"`
-	UserAgent              string `json:"user_agent"`
-	Originator             string `json:"originator"`
-	UsageUserAgent         string `json:"usage_user_agent"`
-	UsageOriginator        string `json:"usage_originator"`
-	TimeoutSeconds         int    `json:"timeout_seconds"`
-	AutoWarmupEnabled      bool   `json:"auto_warmup_enabled"`
-	AutoWarmupDelaySeconds int    `json:"auto_warmup_delay_seconds"`
-	AutoWarmupScanMinutes  int    `json:"auto_warmup_scan_minutes"`
+	CPABaseURL              string `json:"cpa_base_url"`
+	APIKey                  string `json:"api_key"`
+	Endpoint                string `json:"endpoint"`
+	DefaultModel            string `json:"default_model"`
+	DefaultReasoningEffort  string `json:"default_reasoning_effort"`
+	Prompt                  string `json:"prompt"`
+	Instructions            string `json:"instructions"`
+	UserAgent               string `json:"user_agent"`
+	Originator              string `json:"originator"`
+	UsageUserAgent          string `json:"usage_user_agent"`
+	UsageOriginator         string `json:"usage_originator"`
+	TimeoutSeconds          int    `json:"timeout_seconds"`
+	AutoWarmupEnabled       bool   `json:"auto_warmup_enabled"`
+	AutoWarmupDelaySeconds  int    `json:"auto_warmup_delay_seconds"`
+	AutoWarmupJitterSeconds int    `json:"auto_warmup_jitter_seconds"`
+	AutoWarmupScanMinutes   int    `json:"auto_warmup_scan_minutes"`
 }
 
 // DefaultConfig returns the baseline plugin configuration.
 func DefaultConfig() Config {
 	return Config{
-		CPABaseURL:             DefaultBaseURL,
-		Endpoint:               DefaultEndpoint,
-		DefaultModel:           DefaultModel,
-		DefaultReasoningEffort: DefaultReasoningEffort,
-		Prompt:                 FixedPrompt,
-		UserAgent:              DefaultUserAgent,
-		Originator:             DefaultOriginator,
-		UsageUserAgent:         DefaultUsageUserAgent,
-		UsageOriginator:        DefaultUsageOriginator,
-		TimeoutSeconds:         DefaultTimeoutSeconds,
-		AutoWarmupEnabled:      DefaultAutoWarmupEnabled,
-		AutoWarmupDelaySeconds: DefaultAutoWarmupDelaySeconds,
-		AutoWarmupScanMinutes:  DefaultAutoWarmupScanMinutes,
+		CPABaseURL:              DefaultBaseURL,
+		Endpoint:                DefaultEndpoint,
+		DefaultModel:            DefaultModel,
+		DefaultReasoningEffort:  DefaultReasoningEffort,
+		Prompt:                  DefaultPrompt,
+		Instructions:            DefaultInstructions(),
+		UserAgent:               DefaultUserAgent,
+		Originator:              DefaultOriginator,
+		UsageUserAgent:          DefaultUsageUserAgent,
+		UsageOriginator:         DefaultUsageOriginator,
+		TimeoutSeconds:          DefaultTimeoutSeconds,
+		AutoWarmupEnabled:       DefaultAutoWarmupEnabled,
+		AutoWarmupDelaySeconds:  DefaultAutoWarmupDelaySeconds,
+		AutoWarmupJitterSeconds: DefaultAutoWarmupJitterSeconds,
+		AutoWarmupScanMinutes:   DefaultAutoWarmupScanMinutes,
 	}
+}
+
+// DefaultInstructions returns the embedded Codex CLI system instructions.
+func DefaultInstructions() string {
+	return strings.TrimSpace(embeddedCodexInstructions)
+}
+
+// PickRandomPrompt splits raw on '|' or '\n', trims empty segments, and returns one candidate uniformly at random.
+func PickRandomPrompt(raw string) string {
+	candidates := splitPromptCandidates(raw)
+	if len(candidates) == 0 {
+		return FixedPrompt
+	}
+	if len(candidates) == 1 {
+		return candidates[0]
+	}
+	n, err := rand.Int(rand.Reader, big.NewInt(int64(len(candidates))))
+	if err != nil {
+		return candidates[0]
+	}
+	return candidates[n.Int64()]
+}
+
+func splitPromptCandidates(raw string) []string {
+	parts := strings.FieldsFunc(raw, func(r rune) bool {
+		return r == '|' || r == '\n' || r == '\r'
+	})
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		if trimmed := strings.TrimSpace(p); trimmed != "" {
+			out = append(out, trimmed)
+		}
+	}
+	return out
 }
 
 // Timeout returns the configured HTTP timeout as a time.Duration.
@@ -124,8 +172,14 @@ func ConfigFields() []abi.ConfigField {
 		{
 			Name:        "prompt",
 			Type:        "string",
-			Default:     FixedPrompt,
-			Description: "预热请求默认发送的提示词内容",
+			Default:     DefaultPrompt,
+			Description: "预热请求默认提示词（支持使用 | 分隔多条，每次随机抽取一条）",
+		},
+		{
+			Name:        "instructions",
+			Type:        "string",
+			Default:     "",
+			Description: "自定义 /v1/responses 的 Codex instructions（留空则使用内置 Codex CLI 指令）",
 		},
 		{
 			Name:        "user_agent",
@@ -168,6 +222,12 @@ func ConfigFields() []abi.ConfigField {
 			Type:        "integer",
 			Default:     DefaultAutoWarmupDelaySeconds,
 			Description: "5h 窗口到期后延迟多少秒再触发自动预热（最小 5 秒）",
+		},
+		{
+			Name:        "auto_warmup_jitter_seconds",
+			Type:        "integer",
+			Default:     DefaultAutoWarmupJitterSeconds,
+			Description: "单账号自动预热额外随机错峰抖动上限秒数（0 到 3600 秒）",
 		},
 		{
 			Name:        "auto_warmup_scan_minutes",
@@ -230,7 +290,12 @@ func (c Config) normalize() (Config, error) {
 
 	c.Prompt = strings.TrimSpace(c.Prompt)
 	if c.Prompt == "" {
-		c.Prompt = FixedPrompt
+		c.Prompt = DefaultPrompt
+	}
+
+	c.Instructions = strings.TrimSpace(c.Instructions)
+	if c.Instructions == "" {
+		c.Instructions = DefaultInstructions()
 	}
 
 	c.UserAgent = strings.TrimSpace(c.UserAgent)
@@ -262,6 +327,11 @@ func (c Config) normalize() (Config, error) {
 		c.AutoWarmupDelaySeconds = MinAutoWarmupDelaySeconds
 	} else if c.AutoWarmupDelaySeconds > MaxAutoWarmupDelaySeconds {
 		c.AutoWarmupDelaySeconds = MaxAutoWarmupDelaySeconds
+	}
+	if c.AutoWarmupJitterSeconds < MinAutoWarmupJitterSeconds {
+		c.AutoWarmupJitterSeconds = MinAutoWarmupJitterSeconds
+	} else if c.AutoWarmupJitterSeconds > MaxAutoWarmupJitterSeconds {
+		c.AutoWarmupJitterSeconds = MaxAutoWarmupJitterSeconds
 	}
 	if c.AutoWarmupScanMinutes <= 0 {
 		c.AutoWarmupScanMinutes = DefaultAutoWarmupScanMinutes
@@ -306,6 +376,8 @@ func parseFlatYAML(input string, cfg *Config) error {
 			cfg.DefaultReasoningEffort = val
 		case "prompt":
 			cfg.Prompt = val
+		case "instructions":
+			cfg.Instructions = val
 		case "user_agent":
 			cfg.UserAgent = val
 		case "originator":
@@ -341,6 +413,15 @@ func parseFlatYAML(input string, cfg *Config) error {
 				return fmt.Errorf("config_yaml line %d: invalid auto_warmup_delay_seconds %q: %w", idx+1, val, err)
 			}
 			cfg.AutoWarmupDelaySeconds = n
+		case "auto_warmup_jitter_seconds":
+			if val == "" {
+				continue
+			}
+			n, err := strconv.Atoi(val)
+			if err != nil {
+				return fmt.Errorf("config_yaml line %d: invalid auto_warmup_jitter_seconds %q: %w", idx+1, val, err)
+			}
+			cfg.AutoWarmupJitterSeconds = n
 		case "auto_warmup_scan_minutes":
 			if val == "" {
 				continue

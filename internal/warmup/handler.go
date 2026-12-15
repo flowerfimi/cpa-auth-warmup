@@ -74,6 +74,7 @@ type AutoWarmupRequest struct {
 	ReasoningEffort string `json:"reasoning_effort,omitempty"`
 	Prompt          string `json:"prompt,omitempty"`
 	DelaySeconds    *int   `json:"delay_seconds,omitempty"`
+	JitterSeconds   *int   `json:"jitter_seconds,omitempty"`
 	ScanMinutes     *int   `json:"scan_minutes,omitempty"`
 	ScanNow         bool   `json:"scan_now,omitempty"`
 }
@@ -319,7 +320,7 @@ func (h *Handler) handleListAuths() abi.ManagementResponse {
 	}
 
 	cfg := h.Config()
-	promptDefault := firstNonEmpty(cfg.Prompt, FixedPrompt)
+	promptDefault := firstNonEmpty(cfg.Prompt, DefaultPrompt)
 	var autoStatus *AutoWarmupStatus
 	if sched != nil {
 		st := sched.Status()
@@ -331,6 +332,7 @@ func (h *Handler) handleListAuths() abi.ManagementResponse {
 			ReasoningEffort: cfg.DefaultReasoningEffort,
 			Prompt:          promptDefault,
 			DelaySeconds:    cfg.AutoWarmupDelaySeconds,
+			JitterSeconds:   cfg.AutoWarmupJitterSeconds,
 			ScanMinutes:     cfg.AutoWarmupScanMinutes,
 		}
 	}
@@ -362,6 +364,12 @@ func (h *Handler) handleAutoWarmup(body []byte) abi.ManagementResponse {
 			Error: "延迟秒数需在 5 到 3600 之间",
 		})
 	}
+	if req.JitterSeconds != nil && (*req.JitterSeconds < MinAutoWarmupJitterSeconds || *req.JitterSeconds > MaxAutoWarmupJitterSeconds) {
+		return jsonResponse(http.StatusBadRequest, AutoWarmupResponse{
+			OK:    false,
+			Error: "随机抖动需在 0 到 3600 秒之间",
+		})
+	}
 	if req.ScanMinutes != nil && (*req.ScanMinutes < MinAutoWarmupScanMinutes || *req.ScanMinutes > MaxAutoWarmupScanMinutes) {
 		return jsonResponse(http.StatusBadRequest, AutoWarmupResponse{
 			OK:    false,
@@ -378,14 +386,15 @@ func (h *Handler) handleAutoWarmup(body []byte) abi.ManagementResponse {
 				Enabled:         cfg.AutoWarmupEnabled,
 				Model:           cfg.DefaultModel,
 				ReasoningEffort: cfg.DefaultReasoningEffort,
-				Prompt:          firstNonEmpty(cfg.Prompt, FixedPrompt),
+				Prompt:          firstNonEmpty(cfg.Prompt, DefaultPrompt),
 				DelaySeconds:    cfg.AutoWarmupDelaySeconds,
+				JitterSeconds:   cfg.AutoWarmupJitterSeconds,
 				ScanMinutes:     cfg.AutoWarmupScanMinutes,
 			},
 		})
 	}
 
-	status := sched.SetRuntime(req.Enabled, req.Model, req.ReasoningEffort, req.Prompt, req.DelaySeconds, req.ScanMinutes, req.ScanNow)
+	status := sched.SetRuntime(req.Enabled, req.Model, req.ReasoningEffort, req.Prompt, req.DelaySeconds, req.JitterSeconds, req.ScanMinutes, req.ScanNow)
 	return jsonResponse(http.StatusOK, AutoWarmupResponse{
 		OK:         true,
 		AutoWarmup: status,
@@ -412,9 +421,11 @@ func (h *Handler) handleTrigger(body []byte) abi.ManagementResponse {
 	}
 
 	result := h.Trigger(authIndex, req.Model, req.ReasoningEffort, req.Prompt)
-	if result.OK {
-		if sched := h.getScheduler(); sched != nil {
-			sched.SchedulePostManualRefresh(authIndex)
+	if sched := h.getScheduler(); sched != nil {
+		if result.OK {
+			sched.RecordOptimisticWarmupSuccess(authIndex, time.Now())
+		} else if IsAuthRevokedError(result.StatusCode, result.Error) {
+			sched.RecordAuthRevoked(authIndex, result.Error)
 		}
 	}
 	return jsonResponse(http.StatusOK, result)
@@ -429,7 +440,8 @@ func (h *Handler) Trigger(authIndex, model, reasoningEffort, prompt string) Trig
 	if model == "" {
 		model = cfg.DefaultModel
 	}
-	resolvedPrompt := firstNonEmpty(prompt, cfg.Prompt, FixedPrompt)
+	resolvedPrompt := PickRandomPrompt(firstNonEmpty(prompt, cfg.Prompt, DefaultPrompt))
+	resolvedInstructions := firstNonEmpty(cfg.Instructions, DefaultInstructions())
 
 	if targetAuth := h.findAuthByIndex(authIndex); targetAuth != nil {
 		if targetAuth.Disabled {
@@ -486,7 +498,7 @@ func (h *Handler) Trigger(authIndex, model, reasoningEffort, prompt string) Trig
 	}
 
 	resolvedEffort := resolveReasoningEffort(reasoningEffort, cfg.DefaultReasoningEffort)
-	payload, err := buildWarmupPayload(cfg.Endpoint, model, resolvedEffort, resolvedPrompt, sessionID)
+	payload, err := buildWarmupPayload(cfg.Endpoint, model, resolvedEffort, resolvedPrompt, resolvedInstructions, sessionID)
 	if err != nil {
 		return TriggerResponse{
 			OK:         false,
@@ -752,7 +764,7 @@ func resolveReasoningEffort(requested, fallback string) string {
 	return effort
 }
 
-func buildWarmupPayload(endpoint, model, reasoningEffort, prompt, sessionID string) ([]byte, error) {
+func buildWarmupPayload(endpoint, model, reasoningEffort, prompt, instructions, sessionID string) ([]byte, error) {
 	resolvedPrompt := firstNonEmpty(prompt, FixedPrompt)
 	if endpoint == EndpointChatComplete {
 		body := map[string]any{
@@ -770,9 +782,47 @@ func buildWarmupPayload(endpoint, model, reasoningEffort, prompt, sessionID stri
 		}
 		return json.Marshal(body)
 	}
+
+	resolvedInstructions := firstNonEmpty(instructions, DefaultInstructions())
 	body := map[string]any{
-		"model":  model,
-		"input":  resolvedPrompt,
+		"model":        model,
+		"instructions": resolvedInstructions,
+		"input": []map[string]any{
+			{
+				"type": "message",
+				"role": "user",
+				"content": []map[string]string{
+					{
+						"type": "input_text",
+						"text": resolvedPrompt,
+					},
+				},
+			},
+		},
+		"tools": []map[string]any{
+			{
+				"type":        "function",
+				"name":        "exec_command",
+				"description": "Runs a command in a shell session and returns its output.",
+				"strict":      false,
+				"parameters": map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"cmd": map[string]any{
+							"type":        "string",
+							"description": "Shell command to execute.",
+						},
+					},
+					"required": []string{"cmd"},
+				},
+			},
+		},
+		"tool_choice":         "auto",
+		"parallel_tool_calls": true,
+		"include":             []string{"reasoning.encrypted_content"},
+		"text": map[string]string{
+			"verbosity": "low",
+		},
 		"stream": true,
 		"store":  false,
 	}
@@ -781,7 +831,8 @@ func buildWarmupPayload(endpoint, model, reasoningEffort, prompt, sessionID stri
 	}
 	if reasoningEffort != "" {
 		body["reasoning"] = map[string]string{
-			"effort": reasoningEffort,
+			"effort":  reasoningEffort,
+			"summary": "auto",
 		}
 	}
 	return json.Marshal(body)

@@ -36,6 +36,7 @@ plugins:
       prompt: "你好呀~"
       auto_warmup_enabled: false
       auto_warmup_delay_seconds: 60
+      auto_warmup_jitter_seconds: 180
       auto_warmup_scan_minutes: 60
 ```
 
@@ -54,10 +55,11 @@ plugins:
 | `endpoint` | `/v1/responses` | 预热接口路径，可选 `/v1/chat/completions` |
 | `default_model` | `gpt-6-luna` | 默认预热模型 |
 | `default_reasoning_effort` | `low` | 默认推理强度（`low` / `medium` / `high` / `auto`） |
-| `prompt` | `你好呀~` | 默认预热提示词 |
-| `auto_warmup_enabled` | `false` | 是否开启 5h 刷新后自动预热 |
-| `auto_warmup_delay_seconds` | `60` | 5h 到期后延迟触发秒数（最小 `5`） |
-| `auto_warmup_scan_minutes` | `60` | 低频巡检间隔分钟数（最小 `5`） |
+| `prompt` | 内置 5 条短问候（`\|` 分隔） | 默认预热提示词，支持 `\|` 分隔多条随机抽取 |
+| `auto_warmup_enabled` | `false` | 是否开启额度刷新后自动预热 |
+| `auto_warmup_delay_seconds` | `60` | 额度到期后基础延迟秒数（`5`–`3600`） |
+| `auto_warmup_jitter_seconds` | `180` | 单账号额外随机错峰抖动上限秒数（`0`–`3600`） |
+| `auto_warmup_scan_minutes` | `60` | 低频巡检间隔分钟数（`5`–`1440`） |
 | `user_agent` | `Codex Desktop/0.177.1 ...` | 入站回环 `User-Agent` |
 | `originator` | `Codex Desktop` | 入站回环 `Originator` |
 

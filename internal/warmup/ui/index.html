@@ -1039,7 +1039,7 @@
               <circle cx="12" cy="12" r="10"></circle>
               <polyline points="12 6 12 12 16 14"></polyline>
             </svg>
-            <span id="schedule-btn-label" class="schedule-btn-label">定时设置 · 60s / 60m</span>
+            <span id="schedule-btn-label" class="schedule-btn-label">定时设置 · 60s+180s / 60m</span>
           </button>
 
           <button id="key-toggle-btn" class="btn" type="button" aria-expanded="false" aria-controls="key-drawer">
@@ -1074,7 +1074,7 @@
           </select>
         </label>
 
-        <label class="field-group" for="prompt-input">
+        <label class="field-group" for="prompt-input" title="支持用 | 分隔多条提示词，每次触发随机抽取一条">
           <span class="field-label">提示词</span>
           <input
             id="prompt-input"
@@ -1082,6 +1082,7 @@
             type="text"
             value="你好呀~"
             placeholder="你好呀~"
+            title="支持用 | 分隔多条提示词，每次触发随机抽取一条"
             autocomplete="off"
           >
         </label>
@@ -1105,6 +1106,19 @@
               max="3600"
               step="1"
               value="60"
+            >
+          </label>
+
+          <label class="field-group" for="jitter-seconds-input">
+            <span class="field-label">随机错峰抖动 (秒)</span>
+            <input
+              id="jitter-seconds-input"
+              class="num-input"
+              type="number"
+              min="0"
+              max="3600"
+              step="1"
+              value="180"
             >
           </label>
 
@@ -1217,6 +1231,7 @@
           reasoning_effort: 'low',
           prompt: '你好呀~',
           delay_seconds: 60,
+          jitter_seconds: 180,
           scan_minutes: 60,
           last_scan_at: ''
         },
@@ -1247,6 +1262,7 @@
         scheduleBtnLabel: document.getElementById('schedule-btn-label'),
         scheduleDrawer: document.getElementById('schedule-drawer'),
         delaySecondsInput: document.getElementById('delay-seconds-input'),
+        jitterSecondsInput: document.getElementById('jitter-seconds-input'),
         scanMinutesInput: document.getElementById('scan-minutes-input'),
         scheduleSaveBtn: document.getElementById('schedule-save-btn'),
         scheduleStatus: document.getElementById('schedule-status'),
@@ -1360,12 +1376,18 @@
         const delay = typeof state.autoWarmup.delay_seconds === 'number' && state.autoWarmup.delay_seconds >= 5
           ? state.autoWarmup.delay_seconds
           : 60;
+        const jitter = typeof state.autoWarmup.jitter_seconds === 'number' && state.autoWarmup.jitter_seconds >= 0
+          ? state.autoWarmup.jitter_seconds
+          : 180;
         const scan = typeof state.autoWarmup.scan_minutes === 'number' && state.autoWarmup.scan_minutes >= 5
           ? state.autoWarmup.scan_minutes
           : 60;
-        el.scheduleBtnLabel.textContent = '定时设置 · ' + delay + 's / ' + scan + 'm';
+        el.scheduleBtnLabel.textContent = jitter > 0
+          ? ('定时设置 · ' + delay + 's+' + jitter + 's / ' + scan + 'm')
+          : ('定时设置 · ' + delay + 's / ' + scan + 'm');
         if (!el.scheduleDrawer.classList.contains('open')) {
           el.delaySecondsInput.value = String(delay);
+          el.jitterSecondsInput.value = String(jitter);
           el.scanMinutesInput.value = String(scan);
         }
       }
@@ -1376,10 +1398,14 @@
           const delay = typeof state.autoWarmup.delay_seconds === 'number' && state.autoWarmup.delay_seconds >= 5
             ? state.autoWarmup.delay_seconds
             : 60;
+          const jitter = typeof state.autoWarmup.jitter_seconds === 'number' && state.autoWarmup.jitter_seconds >= 0
+            ? state.autoWarmup.jitter_seconds
+            : 180;
           const scan = typeof state.autoWarmup.scan_minutes === 'number' && state.autoWarmup.scan_minutes >= 5
             ? state.autoWarmup.scan_minutes
             : 60;
           el.delaySecondsInput.value = String(delay);
+          el.jitterSecondsInput.value = String(jitter);
           el.scanMinutesInput.value = String(scan);
           setScheduleStatus('', false);
         }
@@ -1744,6 +1770,17 @@
           footerNodes.push(lastEl);
         }
 
+        if (quota.auto_warmup_paused) {
+          const pausedEl = document.createElement('div');
+          const reason = quota.auto_warmup_pause_reason
+            ? String(quota.auto_warmup_pause_reason).trim()
+            : '已暂停';
+          pausedEl.className = 'quota-note danger';
+          pausedEl.textContent = '自动预热已暂停：' + reason;
+          pausedEl.title = reason;
+          footerNodes.push(pausedEl);
+        }
+
         if (quota.check_error) {
           const errEl = document.createElement('div');
           errEl.className = 'quota-note warn';
@@ -1950,6 +1987,11 @@
           card.appendChild(renderQuotaPlaceholder());
         }
 
+        // Inline result (above action button so all card buttons stay bottom-aligned)
+        if (result) {
+          card.appendChild(renderResultBox(result));
+        }
+
         // Action button
         const actions = document.createElement('div');
         actions.className = 'card-actions';
@@ -1977,11 +2019,6 @@
 
         actions.appendChild(btn);
         card.appendChild(actions);
-
-        // Inline result
-        if (result) {
-          card.appendChild(renderResultBox(result));
-        }
 
         return card;
       }
@@ -2324,13 +2361,20 @@
         if (state.scheduleSaving) return;
 
         const delayRaw = el.delaySecondsInput.value.trim();
+        const jitterRaw = el.jitterSecondsInput.value.trim();
         const scanRaw = el.scanMinutesInput.value.trim();
         const delaySeconds = Number(delayRaw);
+        const jitterSeconds = Number(jitterRaw);
         const scanMinutes = Number(scanRaw);
 
         if (!Number.isInteger(delaySeconds) || delaySeconds < 5 || delaySeconds > 3600) {
           setScheduleStatus('延迟秒数需在 5 到 3600 之间', true);
           el.delaySecondsInput.focus();
+          return;
+        }
+        if (!Number.isInteger(jitterSeconds) || jitterSeconds < 0 || jitterSeconds > 3600) {
+          setScheduleStatus('随机抖动需在 0 到 3600 秒之间', true);
+          el.jitterSecondsInput.focus();
           return;
         }
         if (!Number.isInteger(scanMinutes) || scanMinutes < 5 || scanMinutes > 1440) {
@@ -2356,6 +2400,7 @@
             }),
             body: JSON.stringify({
               delay_seconds: delaySeconds,
+              jitter_seconds: jitterSeconds,
               scan_minutes: scanMinutes,
               model: model,
               reasoning_effort: reasoningEffort,
@@ -2381,10 +2426,12 @@
             state.autoWarmup = Object.assign({}, state.autoWarmup, data.auto_warmup);
           } else {
             state.autoWarmup.delay_seconds = delaySeconds;
+            state.autoWarmup.jitter_seconds = jitterSeconds;
             state.autoWarmup.scan_minutes = scanMinutes;
           }
 
           el.delaySecondsInput.value = String(state.autoWarmup.delay_seconds);
+          el.jitterSecondsInput.value = String(state.autoWarmup.jitter_seconds);
           el.scanMinutesInput.value = String(state.autoWarmup.scan_minutes);
           updateAutoWarmupToggle();
           updateScheduleControls();
@@ -2487,6 +2534,13 @@
       });
 
       el.delaySecondsInput.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          saveScheduleSettings();
+        }
+      });
+
+      el.jitterSecondsInput.addEventListener('keydown', (e) => {
         if (e.key === 'Enter') {
           e.preventDefault();
           saveScheduleSettings();

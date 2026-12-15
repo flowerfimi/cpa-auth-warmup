@@ -2,7 +2,9 @@ package warmup
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
+	"math/big"
 	"strings"
 	"sync"
 	"time"
@@ -19,8 +21,12 @@ const (
 	usageFetchTimeout            = 12 * time.Second
 	maxConcurrentQuotaFetches    = 4
 	defaultScanStagger           = 300 * time.Millisecond
-	defaultPostWarmupDelay       = 3 * time.Second
-	defaultPostManualDelay       = 2 * time.Second
+	defaultTriggerStaggerMin     = 20 * time.Second
+	defaultTriggerStaggerMax     = 60 * time.Second
+	maxTransientCycleFailures    = 3
+
+	pauseReasonTokenRevoked      = "token_revoked (paused until re-login)"
+	pauseReasonTransientFailures = "3 consecutive failures (paused for this cycle)"
 )
 
 // AutoWarmupStatus is exposed in GET /auths and POST /auto-warmup responses.
@@ -30,6 +36,7 @@ type AutoWarmupStatus struct {
 	ReasoningEffort string `json:"reasoning_effort"`
 	Prompt          string `json:"prompt,omitempty"`
 	DelaySeconds    int    `json:"delay_seconds"`
+	JitterSeconds   int    `json:"jitter_seconds"`
 	ScanMinutes     int    `json:"scan_minutes"`
 	LastScanAt      string `json:"last_scan_at,omitempty"`
 }
@@ -52,6 +59,8 @@ type QuotaStatus struct {
 	LastAutoWarmupError   string `json:"last_auto_warmup_error,omitempty"`
 	LastCheckedAt         string `json:"last_checked_at,omitempty"`
 	CheckError            string `json:"check_error,omitempty"`
+	AutoWarmupPaused      bool   `json:"auto_warmup_paused,omitempty"`
+	AutoWarmupPauseReason string `json:"auto_warmup_pause_reason,omitempty"`
 }
 
 // UsageFetcherFunc fetches a WhamUsageSnapshot for a single auth_index.
@@ -73,6 +82,8 @@ type accountScheduleState struct {
 	secondaryWindowActive bool
 	secondaryUsedPct      int
 	secondaryResetAt      time.Time
+	jitterOffset          time.Duration
+	jitterRolled          bool
 	allowed               bool
 	limitReached          bool
 	nextAutoWarmupAt      time.Time
@@ -83,31 +94,38 @@ type accountScheduleState struct {
 	lastAutoWarmupError   string
 	lastCheckedAt         time.Time
 	checkError            string
+	authRevoked           bool
+	revokedTokenFP        string
+	pausedReason          string
+	cycleRetryCount       int
 	consecutiveErrors     int
 	backoffUntil          time.Time
 }
 
-// Scheduler manages event-driven post-5h-reset auto-warmups and cached Codex quota snapshots.
+// Scheduler manages event-driven post-5h/weekly-reset auto-warmups and cached Codex quota snapshots.
 type Scheduler struct {
-	mu                     sync.Mutex
-	cfg                    Config
-	enabled                bool
-	model                  string
-	reasoningEffort        string
-	prompt                 string
-	delaySeconds           int
-	scanInterval           time.Duration
-	lastScanAt             time.Time
-	states                 map[string]*accountScheduleState
-	refreshing             map[string]bool
-	quotaSem               chan struct{}
-	authClient             HostAuthClient
-	usageFetcher           UsageFetcherFunc
-	triggerFn              TriggerFunc
-	now                    func() time.Time
-	stagger                time.Duration
-	postWarmupRefreshDelay time.Duration
-	postManualRefreshDelay time.Duration
+	mu                sync.Mutex
+	cfg               Config
+	enabled           bool
+	model             string
+	reasoningEffort   string
+	prompt            string
+	delaySeconds      int
+	jitterSeconds     int
+	scanInterval      time.Duration
+	lastScanAt        time.Time
+	states            map[string]*accountScheduleState
+	refreshing        map[string]bool
+	quotaSem          chan struct{}
+	authClient        HostAuthClient
+	usageFetcher      UsageFetcherFunc
+	tokenFPFn         func(authIndex string) string
+	triggerFn         TriggerFunc
+	now               func() time.Time
+	randDur           func(min, max time.Duration) time.Duration
+	stagger           time.Duration
+	triggerStaggerMin time.Duration
+	triggerStaggerMax time.Duration
 
 	cancel  context.CancelFunc
 	wakeup  chan struct{}
@@ -118,30 +136,37 @@ type Scheduler struct {
 // NewScheduler creates a Scheduler wired to authClient, usageClient, and triggerFn.
 func NewScheduler(cfg Config, authClient HostAuthClient, usageClient HostUsageClient, triggerFn TriggerFunc) *Scheduler {
 	var fetcher UsageFetcherFunc
+	var fpFn func(string) string
 	if usageClient != nil {
 		fetcher = func(authIndex, userAgent, originator string, timeout time.Duration) (*WhamUsageSnapshot, error) {
 			return FetchCodexUsage(usageClient, authIndex, userAgent, originator, timeout)
 		}
+		fpFn = func(authIndex string) string {
+			return TokenFingerprint(usageClient, authIndex)
+		}
 	}
 	return &Scheduler{
-		cfg:                    cfg,
-		enabled:                cfg.AutoWarmupEnabled,
-		model:                  cfg.DefaultModel,
-		reasoningEffort:        cfg.DefaultReasoningEffort,
-		prompt:                 firstNonEmpty(cfg.Prompt, FixedPrompt),
-		delaySeconds:           cfg.AutoWarmupDelaySeconds,
-		scanInterval:           time.Duration(cfg.AutoWarmupScanMinutes) * time.Minute,
-		states:                 make(map[string]*accountScheduleState),
-		refreshing:             make(map[string]bool),
-		quotaSem:               make(chan struct{}, maxConcurrentQuotaFetches),
-		authClient:             authClient,
-		usageFetcher:           fetcher,
-		triggerFn:              triggerFn,
-		now:                    time.Now,
-		stagger:                defaultScanStagger,
-		postWarmupRefreshDelay: defaultPostWarmupDelay,
-		postManualRefreshDelay: defaultPostManualDelay,
-		wakeup:                 make(chan struct{}, 1),
+		cfg:               cfg,
+		enabled:           cfg.AutoWarmupEnabled,
+		model:             cfg.DefaultModel,
+		reasoningEffort:   cfg.DefaultReasoningEffort,
+		prompt:            firstNonEmpty(cfg.Prompt, DefaultPrompt),
+		delaySeconds:      cfg.AutoWarmupDelaySeconds,
+		jitterSeconds:     cfg.AutoWarmupJitterSeconds,
+		scanInterval:      time.Duration(cfg.AutoWarmupScanMinutes) * time.Minute,
+		states:            make(map[string]*accountScheduleState),
+		refreshing:        make(map[string]bool),
+		quotaSem:          make(chan struct{}, maxConcurrentQuotaFetches),
+		authClient:        authClient,
+		usageFetcher:      fetcher,
+		tokenFPFn:         fpFn,
+		triggerFn:         triggerFn,
+		now:               time.Now,
+		randDur:           cryptoRandDuration,
+		stagger:           defaultScanStagger,
+		triggerStaggerMin: defaultTriggerStaggerMin,
+		triggerStaggerMax: defaultTriggerStaggerMax,
+		wakeup:            make(chan struct{}, 1),
 	}
 }
 
@@ -152,10 +177,16 @@ func (s *Scheduler) ApplyConfig(cfg Config) {
 	s.enabled = cfg.AutoWarmupEnabled
 	s.model = firstNonEmpty(cfg.DefaultModel, DefaultModel)
 	s.reasoningEffort = firstNonEmpty(cfg.DefaultReasoningEffort, DefaultReasoningEffort)
-	s.prompt = firstNonEmpty(cfg.Prompt, FixedPrompt)
+	s.prompt = firstNonEmpty(cfg.Prompt, DefaultPrompt)
 	s.delaySeconds = cfg.AutoWarmupDelaySeconds
 	if s.delaySeconds < MinAutoWarmupDelaySeconds {
 		s.delaySeconds = DefaultAutoWarmupDelaySeconds
+	}
+	s.jitterSeconds = cfg.AutoWarmupJitterSeconds
+	if s.jitterSeconds < MinAutoWarmupJitterSeconds {
+		s.jitterSeconds = MinAutoWarmupJitterSeconds
+	} else if s.jitterSeconds > MaxAutoWarmupJitterSeconds {
+		s.jitterSeconds = MaxAutoWarmupJitterSeconds
 	}
 	scanMinutes := cfg.AutoWarmupScanMinutes
 	if scanMinutes < MinAutoWarmupScanMinutes {
@@ -174,7 +205,7 @@ func (s *Scheduler) ApplyConfig(cfg Config) {
 }
 
 // SetRuntime updates runtime auto-warmup settings from POST /auto-warmup.
-func (s *Scheduler) SetRuntime(enabled *bool, model, reasoningEffort, prompt string, delaySeconds *int, scanMinutes *int, scanNow bool) AutoWarmupStatus {
+func (s *Scheduler) SetRuntime(enabled *bool, model, reasoningEffort, prompt string, delaySeconds *int, jitterSeconds *int, scanMinutes *int, scanNow bool) AutoWarmupStatus {
 	s.mu.Lock()
 	if enabled != nil {
 		s.enabled = *enabled
@@ -197,15 +228,30 @@ func (s *Scheduler) SetRuntime(enabled *bool, model, reasoningEffort, prompt str
 			d = MaxAutoWarmupDelaySeconds
 		}
 		s.delaySeconds = d
-		newDelay := time.Duration(d) * time.Second
+		timingChanged = true
+	}
+	if jitterSeconds != nil {
+		j := *jitterSeconds
+		if j < MinAutoWarmupJitterSeconds {
+			j = MinAutoWarmupJitterSeconds
+		} else if j > MaxAutoWarmupJitterSeconds {
+			j = MaxAutoWarmupJitterSeconds
+		}
+		s.jitterSeconds = j
 		for _, st := range s.states {
-			if st.hasQuota {
-				if next := computeNextFromState(st, newDelay); !next.IsZero() {
-					st.nextAutoWarmupAt = next
-				}
-			}
+			st.jitterOffset = s.rollJitterLocked()
+			st.jitterRolled = true
 		}
 		timingChanged = true
+	}
+	if timingChanged {
+		baseDelay := time.Duration(s.delaySeconds) * time.Second
+		for _, st := range s.states {
+			if st.hasQuota && !st.authRevoked {
+				s.ensureJitterLocked(st)
+				st.nextAutoWarmupAt = computeNextFromState(st, baseDelay+st.jitterOffset)
+			}
+		}
 	}
 	if scanMinutes != nil {
 		m := *scanMinutes
@@ -248,8 +294,9 @@ func (s *Scheduler) statusLocked() AutoWarmupStatus {
 		Enabled:         s.enabled,
 		Model:           s.model,
 		ReasoningEffort: s.reasoningEffort,
-		Prompt:          firstNonEmpty(s.prompt, FixedPrompt),
+		Prompt:          firstNonEmpty(s.prompt, DefaultPrompt),
 		DelaySeconds:    s.delaySeconds,
+		JitterSeconds:   s.jitterSeconds,
 		ScanMinutes:     scanMins,
 	}
 	if !s.lastScanAt.IsZero() {
@@ -264,7 +311,7 @@ func (s *Scheduler) QuotaFor(authIndex string) *QuotaStatus {
 	defer s.mu.Unlock()
 
 	st, ok := s.states[authIndex]
-	if !ok || st.notOAuth || (!st.hasQuota && st.checkError == "" && st.lastAutoWarmupAt.IsZero()) {
+	if !ok || st.notOAuth || (!st.hasQuota && st.checkError == "" && st.lastAutoWarmupAt.IsZero() && st.pausedReason == "") {
 		return nil
 	}
 
@@ -280,6 +327,8 @@ func (s *Scheduler) QuotaFor(authIndex string) *QuotaStatus {
 		LastAutoWarmupOK:      st.lastAutoWarmupOK,
 		LastAutoWarmupError:   st.lastAutoWarmupError,
 		CheckError:            st.checkError,
+		AutoWarmupPaused:      st.authRevoked || st.pausedReason != "",
+		AutoWarmupPauseReason: st.pausedReason,
 	}
 	if !st.primaryResetAt.IsZero() {
 		out.PrimaryResetAt = st.primaryResetAt.Format(time.RFC3339)
@@ -287,7 +336,7 @@ func (s *Scheduler) QuotaFor(authIndex string) *QuotaStatus {
 	if !st.secondaryResetAt.IsZero() {
 		out.SecondaryResetAt = st.secondaryResetAt.Format(time.RFC3339)
 	}
-	if s.enabled && !st.nextAutoWarmupAt.IsZero() {
+	if s.enabled && !st.authRevoked && st.pausedReason == "" && !st.nextAutoWarmupAt.IsZero() {
 		out.NextAutoWarmupAt = st.nextAutoWarmupAt.Format(time.RFC3339)
 	}
 	if !st.lastAutoWarmupAt.IsZero() {
@@ -297,6 +346,74 @@ func (s *Scheduler) QuotaFor(authIndex string) *QuotaStatus {
 		out.LastCheckedAt = st.lastCheckedAt.Format(time.RFC3339)
 	}
 	return out
+}
+
+// RecordOptimisticWarmupSuccess advances cached window state locally after a successful warmup
+// without making any follow-up wham/usage call.
+func (s *Scheduler) RecordOptimisticWarmupSuccess(authIndex string, at time.Time) {
+	if s == nil || strings.TrimSpace(authIndex) == "" {
+		return
+	}
+	if at.IsZero() {
+		at = s.now()
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	st := s.getOrCreateStateLocked(authIndex)
+	st.authRevoked = false
+	st.revokedTokenFP = ""
+	st.pausedReason = ""
+	st.cycleRetryCount = 0
+	st.consecutiveErrors = 0
+	st.backoffUntil = time.Time{}
+	st.checkError = ""
+	st.hasQuota = true
+	st.allowed = true
+	st.limitReached = false
+
+	// Optimistically activate whichever window was idle (or default 5h if brand new).
+	if st.hasPrimaryWindow || !st.hasSecondaryWindow {
+		st.hasPrimaryWindow = true
+		st.seenFiveHourWindow = true
+		if !st.windowActive || !st.primaryResetAt.After(at) {
+			st.windowActive = true
+			st.primaryResetAt = at.Add(defaultWindowDuration)
+		}
+	}
+	if st.hasSecondaryWindow && (!st.secondaryWindowActive || !st.secondaryResetAt.After(at)) {
+		st.secondaryWindowActive = true
+		st.secondaryResetAt = at.Add(defaultWeeklyWindowDuration)
+	}
+
+	st.jitterOffset = s.rollJitterLocked()
+	st.jitterRolled = true
+	baseDelay := time.Duration(s.delaySeconds) * time.Second
+	st.nextAutoWarmupAt = computeNextFromState(st, baseDelay+st.jitterOffset)
+}
+
+// RecordAuthRevoked trips the 401/403 circuit breaker for authIndex until the token changes on disk.
+func (s *Scheduler) RecordAuthRevoked(authIndex, reason string) {
+	if s == nil || strings.TrimSpace(authIndex) == "" {
+		return
+	}
+	var fp string
+	if s.tokenFPFn != nil {
+		fp = s.tokenFPFn(authIndex)
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	st := s.getOrCreateStateLocked(authIndex)
+	st.authRevoked = true
+	st.revokedTokenFP = fp
+	st.pausedReason = pauseReasonTokenRevoked
+	st.nextAutoWarmupAt = time.Time{}
+	if strings.TrimSpace(reason) != "" {
+		st.checkError = truncateRunes(reason, 180)
+	}
 }
 
 // RefreshQuotasAsync launches non-blocking, deduplicated, bounded-concurrency quota refreshes
@@ -316,7 +433,7 @@ func (s *Scheduler) RefreshQuotasAsync(auths []abi.HostAuthFileEntry) bool {
 	usageUA := s.cfg.UsageUserAgent
 	usageOriginator := s.cfg.UsageOriginator
 	timeout := effectiveUsageTimeout(s.cfg.Timeout())
-	delay := time.Duration(s.delaySeconds) * time.Second
+	baseDelay := time.Duration(s.delaySeconds) * time.Second
 
 	var toFetch []string
 	for _, f := range auths {
@@ -333,6 +450,12 @@ func (s *Scheduler) RefreshQuotasAsync(auths []abi.HostAuthFileEntry) bool {
 		st := s.states[idx]
 		if st != nil && st.notOAuth {
 			continue
+		}
+		// Respect 401/403 circuit breaker unless local access_token changed (re-login).
+		if st != nil && st.authRevoked {
+			if !s.checkTokenRecoveredLocked(idx, st) {
+				continue
+			}
 		}
 		if st != nil && !st.lastCheckedAt.IsZero() && now.Sub(st.lastCheckedAt) < quotaCacheTTL {
 			continue
@@ -365,7 +488,7 @@ func (s *Scheduler) RefreshQuotasAsync(auths []abi.HostAuthFileEntry) bool {
 			}
 
 			snap, err := s.usageFetcher(authIdx, usageUA, usageOriginator, timeout)
-			s.recordUsageResult(authIdx, snap, err, s.now(), delay)
+			s.recordUsageResult(authIdx, snap, err, s.now(), baseDelay)
 		}()
 	}
 
@@ -382,7 +505,7 @@ func (s *Scheduler) EnsureFreshQuotas(auths []abi.HostAuthFileEntry) {
 	usageUA := s.cfg.UsageUserAgent
 	usageOriginator := s.cfg.UsageOriginator
 	timeout := effectiveUsageTimeout(s.cfg.Timeout())
-	delay := time.Duration(s.delaySeconds) * time.Second
+	baseDelay := time.Duration(s.delaySeconds) * time.Second
 	var toFetch []abi.HostAuthFileEntry
 	for _, f := range auths {
 		if !IsCodexAuth(f) || f.Disabled {
@@ -396,6 +519,11 @@ func (s *Scheduler) EnsureFreshQuotas(auths []abi.HostAuthFileEntry) {
 		if st != nil && st.notOAuth {
 			continue
 		}
+		if st != nil && st.authRevoked {
+			if !s.checkTokenRecoveredLocked(idx, st) {
+				continue
+			}
+		}
 		if st != nil && !st.lastCheckedAt.IsZero() && now.Sub(st.lastCheckedAt) < quotaCacheTTL {
 			continue
 		}
@@ -406,40 +534,8 @@ func (s *Scheduler) EnsureFreshQuotas(auths []abi.HostAuthFileEntry) {
 	for _, f := range toFetch {
 		idx := authIndexOf(f)
 		snap, err := s.usageFetcher(idx, usageUA, usageOriginator, timeout)
-		s.recordUsageResult(idx, snap, err, s.now(), delay)
+		s.recordUsageResult(idx, snap, err, s.now(), baseDelay)
 	}
-}
-
-// SchedulePostManualRefresh refreshes a single Codex account's usage ~2s after a successful manual warmup.
-func (s *Scheduler) SchedulePostManualRefresh(authIndex string) {
-	if s == nil || s.usageFetcher == nil || strings.TrimSpace(authIndex) == "" {
-		return
-	}
-	s.mu.Lock()
-	if s.stopped {
-		s.mu.Unlock()
-		return
-	}
-	delay := s.postManualRefreshDelay
-	usageUA := s.cfg.UsageUserAgent
-	usageOriginator := s.cfg.UsageOriginator
-	timeout := effectiveUsageTimeout(s.cfg.Timeout())
-	warmupDelay := time.Duration(s.delaySeconds) * time.Second
-	s.mu.Unlock()
-
-	go func() {
-		if delay > 0 {
-			time.Sleep(delay)
-		}
-		s.mu.Lock()
-		stopped := s.stopped
-		s.mu.Unlock()
-		if stopped {
-			return
-		}
-		snap, err := s.usageFetcher(authIndex, usageUA, usageOriginator, timeout)
-		s.recordUsageResult(authIndex, snap, err, s.now(), warmupDelay)
-	}()
 }
 
 // Stop permanently halts the background goroutine (idempotent; called on plugin.quiesce / plugin.shutdown / cliproxyPluginShutdown).
@@ -526,14 +622,15 @@ func (s *Scheduler) RunOnce(ctx context.Context) time.Time {
 	enabled := s.enabled
 	model := s.model
 	effort := s.reasoningEffort
-	prompt := firstNonEmpty(s.prompt, FixedPrompt)
-	delay := time.Duration(s.delaySeconds) * time.Second
+	prompt := firstNonEmpty(s.prompt, DefaultPrompt)
+	baseDelay := time.Duration(s.delaySeconds) * time.Second
 	scanInterval := s.scanInterval
 	usageUA := s.cfg.UsageUserAgent
 	usageOriginator := s.cfg.UsageOriginator
 	timeout := effectiveUsageTimeout(s.cfg.Timeout())
 	stagger := s.stagger
-	postDelay := s.postWarmupRefreshDelay
+	trigStaggerMin := s.triggerStaggerMin
+	trigStaggerMax := s.triggerStaggerMax
 	s.lastScanAt = now
 	s.mu.Unlock()
 
@@ -550,6 +647,8 @@ func (s *Scheduler) RunOnce(ctx context.Context) time.Time {
 	if err != nil {
 		return now.Add(5 * time.Minute)
 	}
+
+	triggersInPass := 0
 
 	for i, f := range files {
 		if ctx.Err() != nil {
@@ -575,8 +674,16 @@ func (s *Scheduler) RunOnce(ctx context.Context) time.Time {
 			s.mu.Unlock()
 			continue
 		}
+		// 401/403 circuit breaker: skip ALL upstream calls until local token changes (re-login).
+		if st.authRevoked {
+			if !s.checkTokenRecoveredLocked(idx, st) {
+				s.mu.Unlock()
+				continue
+			}
+		}
 		// Skip querying if in error backoff.
-		if !st.backoffUntil.IsZero() && s.now().Before(st.backoffUntil) {
+		curNow := s.now()
+		if !st.backoffUntil.IsZero() && curNow.Before(st.backoffUntil) {
 			if st.backoffUntil.Before(nextWake) {
 				nextWake = st.backoffUntil
 			}
@@ -585,7 +692,6 @@ func (s *Scheduler) RunOnce(ctx context.Context) time.Time {
 		}
 		// Skip re-querying if we already know the next scheduled reset hasn't arrived yet
 		// and we checked recently.
-		curNow := s.now()
 		if st.hasQuota && !st.nextAutoWarmupAt.IsZero() && curNow.Before(st.nextAutoWarmupAt) && curNow.Sub(st.lastCheckedAt) < scanInterval {
 			if st.nextAutoWarmupAt.Before(nextWake) {
 				nextWake = st.nextAutoWarmupAt
@@ -597,16 +703,25 @@ func (s *Scheduler) RunOnce(ctx context.Context) time.Time {
 
 		snap, errFetch := s.usageFetcher(idx, usageUA, usageOriginator, timeout)
 		checkTime := s.now()
-		s.recordUsageResult(idx, snap, errFetch, checkTime, delay)
+		s.recordUsageResult(idx, snap, errFetch, checkTime, baseDelay)
 
 		if errFetch != nil {
 			if errors.Is(errFetch, ErrNotOAuth) {
 				continue
 			}
+			var httpErr *UsageHTTPError
+			statusCode := 0
+			if errors.As(errFetch, &httpErr) {
+				statusCode = httpErr.StatusCode
+			}
+			if IsAuthRevokedError(statusCode, errFetch.Error()) {
+				s.RecordAuthRevoked(idx, errFetch.Error())
+				continue
+			}
 			s.mu.Lock()
 			st := s.getOrCreateStateLocked(idx)
 			st.consecutiveErrors++
-			st.backoffUntil = checkTime.Add(backoffDuration(st.consecutiveErrors))
+			st.backoffUntil = checkTime.Add(s.transientBackoffLocked(st.consecutiveErrors))
 			if st.backoffUntil.Before(nextWake) {
 				nextWake = st.backoffUntil
 			}
@@ -620,6 +735,14 @@ func (s *Scheduler) RunOnce(ctx context.Context) time.Time {
 
 		s.mu.Lock()
 		st = s.getOrCreateStateLocked(idx)
+		// If normal traffic already activated the window(s), clear any transient cycle pause/retry counter.
+		if (active5h || activeWeekly) && (!st.hasPrimaryWindow || active5h) && (!st.hasSecondaryWindow || activeWeekly) {
+			st.cycleRetryCount = 0
+			if !st.authRevoked {
+				st.pausedReason = ""
+			}
+		}
+
 		has5h := fiveHour != nil || st.seenFiveHourWindow
 		hasWeekly := weekly != nil || st.seenWeeklyWindow
 
@@ -630,13 +753,15 @@ func (s *Scheduler) RunOnce(ctx context.Context) time.Time {
 
 		eligible := snap.EligibleForWarmup(f)
 		inBackoff := !st.backoffUntil.IsZero() && checkTime.Before(st.backoffUntil)
+		cyclePaused := st.pausedReason != ""
 		scheduledNext := st.nextAutoWarmupAt
+		accountJitter := st.jitterOffset
 		if inBackoff && st.backoffUntil.Before(nextWake) {
 			nextWake = st.backoffUntil
 		}
 		s.mu.Unlock()
 
-		if !eligible || (!need5h && !needWeekly) || inBackoff {
+		if !eligible || (!need5h && !needWeekly) || inBackoff || cyclePaused {
 			if !scheduledNext.IsZero() && scheduledNext.After(checkTime) && scheduledNext.Before(nextWake) {
 				nextWake = scheduledNext
 			}
@@ -644,7 +769,7 @@ func (s *Scheduler) RunOnce(ctx context.Context) time.Time {
 			// instead of sleeping for the entire scanInterval (e.g. 60m).
 			if IsEffectivelyUnavailable(f, checkTime) {
 				if retryAt, ok := ParseNextRetryAfter(f); ok && retryAt.After(checkTime) {
-					wakeAt := retryAt.Add(delay)
+					wakeAt := retryAt.Add(baseDelay + accountJitter)
 					if wakeAt.Before(nextWake) {
 						nextWake = wakeAt
 					}
@@ -664,6 +789,14 @@ func (s *Scheduler) RunOnce(ctx context.Context) time.Time {
 			continue
 		}
 
+		// Space multiple account triggers within the same pass by 20-60s random stagger.
+		if triggersInPass > 0 && trigStaggerMax > 0 {
+			waitStagger := s.randDuration(trigStaggerMin, trigStaggerMax)
+			if !sleepCtx(ctx, waitStagger) {
+				return nextWake
+			}
+		}
+
 		// Clear CPA's stale in-memory cooldown state before triggering if raw f.Unavailable is true.
 		if f.Unavailable && s.authClient != nil {
 			_ = s.authClient.ResetCooldown(idx)
@@ -671,61 +804,83 @@ func (s *Scheduler) RunOnce(ctx context.Context) time.Time {
 
 		// Trigger through the exact same Handler.Trigger pipeline.
 		resp := s.triggerFn(idx, model, effort, prompt)
+		triggersInPass++
 		afterTrigger := s.now()
 
-		s.mu.Lock()
-		st = s.getOrCreateStateLocked(idx)
-		st.lastAutoWarmupAt = afterTrigger
-		st.lastAutoWarmupOK = resp.OK
-		st.lastAutoWarmupError = resp.Error
 		if resp.OK {
-			st.consecutiveErrors = 0
-			st.backoffUntil = time.Time{}
+			s.RecordOptimisticWarmupSuccess(idx, afterTrigger)
+			s.mu.Lock()
+			st = s.getOrCreateStateLocked(idx)
+			st.lastAutoWarmupAt = afterTrigger
+			st.lastAutoWarmupOK = true
+			st.lastAutoWarmupError = ""
 			if need5h {
 				st.last5hWarmupAt = afterTrigger
 			}
 			if needWeekly {
 				st.lastWeeklyWarmupAt = afterTrigger
 			}
-			provisionalDur := defaultWindowDuration
-			if !has5h && hasWeekly {
-				provisionalDur = defaultWeeklyWindowDuration
+			if !st.nextAutoWarmupAt.IsZero() && st.nextAutoWarmupAt.Before(nextWake) {
+				nextWake = st.nextAutoWarmupAt
 			}
-			provisionalNext := afterTrigger.Add(provisionalDur + delay)
-			st.nextAutoWarmupAt = provisionalNext
-			if provisionalNext.Before(nextWake) {
-				nextWake = provisionalNext
-			}
-		} else {
-			st.consecutiveErrors++
-			st.backoffUntil = afterTrigger.Add(backoffDuration(st.consecutiveErrors))
-			if st.backoffUntil.Before(nextWake) {
-				nextWake = st.backoffUntil
-			}
+			s.mu.Unlock()
+			continue
 		}
+
+		// Classified failure handling (do NOT write hard cooldowns on failure).
+		s.mu.Lock()
+		st = s.getOrCreateStateLocked(idx)
+		st.lastAutoWarmupAt = afterTrigger
+		st.lastAutoWarmupOK = false
+		st.lastAutoWarmupError = resp.Error
 		s.mu.Unlock()
 
-		// Re-query usage once shortly after a successful auto-warmup so the card reflects the exact new reset times.
-		if resp.OK {
-			if postDelay > 0 && !sleepCtx(ctx, postDelay) {
-				return nextWake
+		switch {
+		case IsAuthRevokedError(resp.StatusCode, resp.Error):
+			s.RecordAuthRevoked(idx, resp.Error)
+
+		case IsRateLimitError(resp.StatusCode, resp.Error):
+			s.mu.Lock()
+			st = s.getOrCreateStateLocked(idx)
+			s.ensureJitterLocked(st)
+			var resumeAt time.Time
+			if retryAt, ok := ParseNextRetryAfter(f); ok && retryAt.After(afterTrigger) {
+				resumeAt = retryAt.Add(baseDelay + st.jitterOffset)
+			} else if computed := computeNextFromState(st, baseDelay+st.jitterOffset); !computed.IsZero() && computed.After(afterTrigger) {
+				resumeAt = computed
+			} else {
+				resumeAt = afterTrigger.Add(15 * time.Minute)
 			}
-			if postSnap, errPost := s.usageFetcher(idx, usageUA, usageOriginator, timeout); errPost == nil {
-				postTime := s.now()
-				s.recordUsageResult(idx, postSnap, nil, postTime, delay)
-				s.mu.Lock()
-				if postNext := s.getOrCreateStateLocked(idx).nextAutoWarmupAt; !postNext.IsZero() && postNext.After(postTime) && postNext.Before(nextWake) {
-					nextWake = postNext
+			st.backoffUntil = resumeAt
+			st.nextAutoWarmupAt = resumeAt
+			if resumeAt.Before(nextWake) {
+				nextWake = resumeAt
+			}
+			s.mu.Unlock()
+
+		default:
+			// Transient error (timeout / 5xx / network): bounded 3-failure retry with jittered backoff.
+			s.mu.Lock()
+			st = s.getOrCreateStateLocked(idx)
+			st.consecutiveErrors++
+			st.cycleRetryCount++
+			if st.cycleRetryCount >= maxTransientCycleFailures {
+				st.pausedReason = pauseReasonTransientFailures
+				st.backoffUntil = afterTrigger.Add(30 * time.Minute)
+			} else {
+				st.backoffUntil = afterTrigger.Add(s.transientBackoffLocked(st.cycleRetryCount))
+				if st.backoffUntil.Before(nextWake) {
+					nextWake = st.backoffUntil
 				}
-				s.mu.Unlock()
 			}
+			s.mu.Unlock()
 		}
 	}
 
 	return nextWake
 }
 
-func (s *Scheduler) recordUsageResult(authIndex string, snap *WhamUsageSnapshot, err error, now time.Time, delay time.Duration) {
+func (s *Scheduler) recordUsageResult(authIndex string, snap *WhamUsageSnapshot, err error, now time.Time, baseDelay time.Duration) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -738,6 +893,19 @@ func (s *Scheduler) recordUsageResult(authIndex string, snap *WhamUsageSnapshot,
 			st.checkError = ""
 			return
 		}
+		var httpErr *UsageHTTPError
+		statusCode := 0
+		if errors.As(err, &httpErr) {
+			statusCode = httpErr.StatusCode
+		}
+		if IsAuthRevokedError(statusCode, err.Error()) {
+			st.authRevoked = true
+			if s.tokenFPFn != nil {
+				st.revokedTokenFP = s.tokenFPFn(authIndex)
+			}
+			st.pausedReason = pauseReasonTokenRevoked
+			st.nextAutoWarmupAt = time.Time{}
+		}
 		st.checkError = truncateRunes(err.Error(), 180)
 		return
 	}
@@ -749,6 +917,8 @@ func (s *Scheduler) recordUsageResult(authIndex string, snap *WhamUsageSnapshot,
 	st.checkError = ""
 	st.allowed = snap.Allowed
 	st.limitReached = snap.LimitReached
+	st.authRevoked = false
+	st.revokedTokenFP = ""
 
 	if fiveHour != nil {
 		st.seenFiveHourWindow = true
@@ -784,7 +954,73 @@ func (s *Scheduler) recordUsageResult(authIndex string, snap *WhamUsageSnapshot,
 		st.secondaryResetAt = time.Time{}
 	}
 
-	st.nextAutoWarmupAt = computeNextFromState(st, delay)
+	s.ensureJitterLocked(st)
+	st.nextAutoWarmupAt = computeNextFromState(st, baseDelay+st.jitterOffset)
+}
+
+func (s *Scheduler) checkTokenRecoveredLocked(authIndex string, st *accountScheduleState) bool {
+	if s.tokenFPFn == nil {
+		return false
+	}
+	curFP := s.tokenFPFn(authIndex)
+	if curFP != "" && curFP != st.revokedTokenFP {
+		st.authRevoked = false
+		st.revokedTokenFP = ""
+		st.pausedReason = ""
+		st.cycleRetryCount = 0
+		st.consecutiveErrors = 0
+		st.backoffUntil = time.Time{}
+		st.checkError = ""
+		return true
+	}
+	return false
+}
+
+func (s *Scheduler) ensureJitterLocked(st *accountScheduleState) {
+	if !st.jitterRolled {
+		st.jitterOffset = s.rollJitterLocked()
+		st.jitterRolled = true
+	}
+}
+
+func (s *Scheduler) rollJitterLocked() time.Duration {
+	if s.jitterSeconds <= 0 {
+		return 0
+	}
+	return s.randDuration(0, time.Duration(s.jitterSeconds)*time.Second)
+}
+
+func (s *Scheduler) randDuration(min, max time.Duration) time.Duration {
+	if max <= min {
+		return min
+	}
+	if s.randDur != nil {
+		return s.randDur(min, max)
+	}
+	return cryptoRandDuration(min, max)
+}
+
+func (s *Scheduler) transientBackoffLocked(attempt int) time.Duration {
+	switch {
+	case attempt <= 1:
+		return s.randDuration(3*time.Minute, 5*time.Minute)
+	case attempt == 2:
+		return s.randDuration(10*time.Minute, 15*time.Minute)
+	default:
+		return 30 * time.Minute
+	}
+}
+
+func cryptoRandDuration(min, max time.Duration) time.Duration {
+	if max <= min {
+		return min
+	}
+	diff := int64(max - min)
+	n, err := rand.Int(rand.Reader, big.NewInt(diff+1))
+	if err != nil {
+		return min
+	}
+	return min + time.Duration(n.Int64())
 }
 
 // computeNextFromState computes the next scheduled warmup timestamp across all 4 exhaustion cases:
@@ -864,17 +1100,6 @@ func authIndexOf(f abi.HostAuthFileEntry) string {
 		return idx
 	}
 	return strings.TrimSpace(f.ID)
-}
-
-func backoffDuration(consecutiveErrors int) time.Duration {
-	switch {
-	case consecutiveErrors <= 1:
-		return 5 * time.Minute
-	case consecutiveErrors == 2:
-		return 15 * time.Minute
-	default:
-		return 30 * time.Minute
-	}
 }
 
 func sleepCtx(ctx context.Context, d time.Duration) bool {
