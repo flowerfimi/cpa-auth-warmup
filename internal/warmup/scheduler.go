@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"errors"
+	"fmt"
 	"math/big"
 	"strings"
 	"sync"
@@ -54,13 +55,15 @@ type QuotaStatus struct {
 	Allowed               bool   `json:"allowed"`
 	LimitReached          bool   `json:"limit_reached"`
 	NextAutoWarmupAt      string `json:"next_auto_warmup_at,omitempty"`
-	LastAutoWarmupAt      string `json:"last_auto_warmup_at,omitempty"`
-	LastAutoWarmupOK      bool   `json:"last_auto_warmup_ok,omitempty"`
-	LastAutoWarmupError   string `json:"last_auto_warmup_error,omitempty"`
-	LastCheckedAt         string `json:"last_checked_at,omitempty"`
-	CheckError            string `json:"check_error,omitempty"`
-	AutoWarmupPaused      bool   `json:"auto_warmup_paused,omitempty"`
-	AutoWarmupPauseReason string `json:"auto_warmup_pause_reason,omitempty"`
+	LastAutoWarmupAt          string `json:"last_auto_warmup_at,omitempty"`
+	LastAutoWarmupOK          bool   `json:"last_auto_warmup_ok,omitempty"`
+	LastAutoWarmupError       string `json:"last_auto_warmup_error,omitempty"`
+	LastAutoWarmupErrorDetail string `json:"last_auto_warmup_error_detail,omitempty"`
+	LastCheckedAt             string `json:"last_checked_at,omitempty"`
+	CheckError                string `json:"check_error,omitempty"`
+	CheckErrorDetail          string `json:"check_error_detail,omitempty"`
+	AutoWarmupPaused          bool   `json:"auto_warmup_paused,omitempty"`
+	AutoWarmupPauseReason     string `json:"auto_warmup_pause_reason,omitempty"`
 }
 
 // UsageFetcherFunc fetches a WhamUsageSnapshot for a single auth_index.
@@ -89,11 +92,13 @@ type accountScheduleState struct {
 	nextAutoWarmupAt      time.Time
 	last5hWarmupAt        time.Time
 	lastWeeklyWarmupAt    time.Time
-	lastAutoWarmupAt      time.Time
-	lastAutoWarmupOK      bool
-	lastAutoWarmupError   string
-	lastCheckedAt         time.Time
-	checkError            string
+	lastAutoWarmupAt          time.Time
+	lastAutoWarmupOK          bool
+	lastAutoWarmupError       string
+	lastAutoWarmupErrorDetail string
+	lastCheckedAt             time.Time
+	checkError                string
+	checkErrorDetail          string
 	authRevoked           bool
 	revokedTokenFP        string
 	pausedReason          string
@@ -324,11 +329,13 @@ func (s *Scheduler) QuotaFor(authIndex string) *QuotaStatus {
 		SecondaryUsedPercent:  st.secondaryUsedPct,
 		Allowed:               st.allowed,
 		LimitReached:          st.limitReached,
-		LastAutoWarmupOK:      st.lastAutoWarmupOK,
-		LastAutoWarmupError:   st.lastAutoWarmupError,
-		CheckError:            st.checkError,
-		AutoWarmupPaused:      st.authRevoked || st.pausedReason != "",
-		AutoWarmupPauseReason: st.pausedReason,
+		LastAutoWarmupOK:          st.lastAutoWarmupOK,
+		LastAutoWarmupError:       st.lastAutoWarmupError,
+		LastAutoWarmupErrorDetail: st.lastAutoWarmupErrorDetail,
+		CheckError:                st.checkError,
+		CheckErrorDetail:          st.checkErrorDetail,
+		AutoWarmupPaused:          st.authRevoked || st.pausedReason != "",
+		AutoWarmupPauseReason:     st.pausedReason,
 	}
 	if !st.primaryResetAt.IsZero() {
 		out.PrimaryResetAt = st.primaryResetAt.Format(time.RFC3339)
@@ -369,6 +376,7 @@ func (s *Scheduler) RecordOptimisticWarmupSuccess(authIndex string, at time.Time
 	st.consecutiveErrors = 0
 	st.backoffUntil = time.Time{}
 	st.checkError = ""
+	st.checkErrorDetail = ""
 	st.hasQuota = true
 	st.allowed = true
 	st.limitReached = false
@@ -411,8 +419,13 @@ func (s *Scheduler) RecordAuthRevoked(authIndex, reason string) {
 	st.revokedTokenFP = fp
 	st.pausedReason = pauseReasonTokenRevoked
 	st.nextAutoWarmupAt = time.Time{}
-	if strings.TrimSpace(reason) != "" {
-		st.checkError = truncateRunes(reason, 180)
+	if trimmed := strings.TrimSpace(reason); trimmed != "" {
+		if len(trimmed) > len(st.checkErrorDetail) {
+			st.checkErrorDetail = truncateRunes(trimmed, maxDetailRunes)
+		}
+		if st.checkError == "" {
+			st.checkError = truncateRunes(trimmed, maxErrorSummaryRunes)
+		}
 	}
 }
 
@@ -814,6 +827,7 @@ func (s *Scheduler) RunOnce(ctx context.Context) time.Time {
 			st.lastAutoWarmupAt = afterTrigger
 			st.lastAutoWarmupOK = true
 			st.lastAutoWarmupError = ""
+			st.lastAutoWarmupErrorDetail = ""
 			if need5h {
 				st.last5hWarmupAt = afterTrigger
 			}
@@ -833,11 +847,12 @@ func (s *Scheduler) RunOnce(ctx context.Context) time.Time {
 		st.lastAutoWarmupAt = afterTrigger
 		st.lastAutoWarmupOK = false
 		st.lastAutoWarmupError = resp.Error
+		st.lastAutoWarmupErrorDetail = truncateRunes(firstNonEmpty(resp.ErrorDetail, resp.Error), maxDetailRunes)
 		s.mu.Unlock()
 
 		switch {
-		case IsAuthRevokedError(resp.StatusCode, resp.Error):
-			s.RecordAuthRevoked(idx, resp.Error)
+		case IsAuthRevokedError(resp.StatusCode, resp.Error) || IsAuthRevokedError(resp.StatusCode, resp.ErrorDetail):
+			s.RecordAuthRevoked(idx, firstNonEmpty(resp.ErrorDetail, resp.Error))
 
 		case IsRateLimitError(resp.StatusCode, resp.Error):
 			s.mu.Lock()
@@ -891,14 +906,16 @@ func (s *Scheduler) recordUsageResult(authIndex string, snap *WhamUsageSnapshot,
 		if errors.Is(err, ErrNotOAuth) {
 			st.notOAuth = true
 			st.checkError = ""
+			st.checkErrorDetail = ""
 			return
 		}
+		fullErr := err.Error()
 		var httpErr *UsageHTTPError
 		statusCode := 0
 		if errors.As(err, &httpErr) {
 			statusCode = httpErr.StatusCode
 		}
-		if IsAuthRevokedError(statusCode, err.Error()) {
+		if IsAuthRevokedError(statusCode, fullErr) {
 			st.authRevoked = true
 			if s.tokenFPFn != nil {
 				st.revokedTokenFP = s.tokenFPFn(authIndex)
@@ -906,7 +923,8 @@ func (s *Scheduler) recordUsageResult(authIndex string, snap *WhamUsageSnapshot,
 			st.pausedReason = pauseReasonTokenRevoked
 			st.nextAutoWarmupAt = time.Time{}
 		}
-		st.checkError = truncateRunes(err.Error(), 180)
+		st.checkError = summarizeUsageError(err)
+		st.checkErrorDetail = truncateRunes(fullErr, maxDetailRunes)
 		return
 	}
 
@@ -915,6 +933,7 @@ func (s *Scheduler) recordUsageResult(authIndex string, snap *WhamUsageSnapshot,
 	st.notOAuth = false
 	st.hasQuota = true
 	st.checkError = ""
+	st.checkErrorDetail = ""
 	st.allowed = snap.Allowed
 	st.limitReached = snap.LimitReached
 	st.authRevoked = false
@@ -971,9 +990,27 @@ func (s *Scheduler) checkTokenRecoveredLocked(authIndex string, st *accountSched
 		st.consecutiveErrors = 0
 		st.backoffUntil = time.Time{}
 		st.checkError = ""
+		st.checkErrorDetail = ""
 		return true
 	}
 	return false
+}
+
+func summarizeUsageError(err error) string {
+	if err == nil {
+		return ""
+	}
+	var httpErr *UsageHTTPError
+	if errors.As(err, &httpErr) {
+		errType, errMsg := parseErrorStatusMessage(strings.TrimSpace(httpErr.Body))
+		if errType != "" && errMsg != "" && !strings.EqualFold(errType, errMsg) {
+			return truncateRunes(fmt.Sprintf("wham/usage HTTP %d: %s: %s", httpErr.StatusCode, errType, errMsg), maxErrorSummaryRunes)
+		}
+		if msg := firstNonEmpty(errMsg, errType); msg != "" {
+			return truncateRunes(fmt.Sprintf("wham/usage HTTP %d: %s", httpErr.StatusCode, msg), maxErrorSummaryRunes)
+		}
+	}
+	return truncateRunes(err.Error(), maxErrorSummaryRunes)
 }
 
 func (s *Scheduler) ensureJitterLocked(st *accountScheduleState) {

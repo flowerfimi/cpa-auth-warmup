@@ -6,7 +6,7 @@
       "name": "CPA Auth Warmup",
       "description": "CLIProxyAPI 插件：Codex 认证文件零差异预热、5h/周限额展示与 5h 刷新后自动预热",
       "author": "flowerfimi",
-      "version": "0.4.1",
+      "version": "0.4.2",
       "repository": "https://github.com/flowerfimi/cpa-auth-warmup",
       "homepage": "https://github.com/flowerfimi/cpa-auth-warmup",
       "logo": "https://raw.githubusercontent.com/flowerfimi/cpa-auth-warmup/main/assets/logo.svg",

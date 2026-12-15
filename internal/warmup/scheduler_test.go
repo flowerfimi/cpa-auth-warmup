@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -1244,6 +1245,106 @@ func TestV040HardeningCircuitBreakerRetryAndZeroDoubleTap(t *testing.T) {
 		expectedNext := now.Add(5*time.Hour + 60*time.Second + 120*time.Second).Format(time.RFC3339)
 		if q == nil || !q.WindowActive || q.NextAutoWarmupAt != expectedNext {
 			t.Fatalf("expected optimistic active window + nextAutoWarmupAt=%s, got %+v", expectedNext, q)
+		}
+	})
+}
+
+func TestV042FullErrorDetailPreservation(t *testing.T) {
+	t.Run("long wham/usage 401 JSON preserved in CheckErrorDetail while CheckError stays concise", func(t *testing.T) {
+		now := time.Date(2026, 12, 16, 6, 30, 0, 0, time.UTC)
+		longMsg := "Encountered invalidated oauth token for user; " + strings.Repeat("diagnostic context ", 15)
+		rawBody, _ := json.Marshal(map[string]any{
+			"error": map[string]any{
+				"code":    "token_revoked",
+				"message": longMsg,
+			},
+		})
+		authJSON, _ := json.Marshal(map[string]any{
+			"type":         "codex",
+			"access_token": "tok-revoked",
+		})
+		usageClient := &stubUsageClient{
+			authFiles: map[string]abi.HostAuthGetResponse{
+				"acc-401": {AuthIndex: "acc-401", JSON: authJSON},
+			},
+			httpResp: abi.HostHTTPDoResponse{
+				StatusCode: http.StatusUnauthorized,
+				Body:       rawBody,
+			},
+		}
+
+		cfg := DefaultConfig()
+		cfg.AutoWarmupEnabled = true
+		authClient := stubHostAuthClient{
+			files: []abi.HostAuthFileEntry{{AuthIndex: "acc-401", Provider: "codex"}},
+		}
+		s := NewScheduler(cfg, authClient, usageClient, nil)
+		s.now = func() time.Time { return now }
+		s.stagger = 0
+		s.triggerStaggerMin = 0
+		s.triggerStaggerMax = 0
+
+		s.RunOnce(context.Background())
+
+		q := s.QuotaFor("acc-401")
+		if q == nil || !q.AutoWarmupPaused {
+			t.Fatalf("expected paused quota status, got %+v", q)
+		}
+		if !strings.Contains(q.CheckErrorDetail, string(rawBody)) {
+			t.Fatalf("expected full raw JSON in CheckErrorDetail, got %q", q.CheckErrorDetail)
+		}
+		if len([]rune(q.CheckError)) > maxErrorSummaryRunes+1 {
+			t.Fatalf("expected concise CheckError <= %d runes, got %d: %q", maxErrorSummaryRunes, len([]rune(q.CheckError)), q.CheckError)
+		}
+		if !strings.Contains(q.CheckError, "token_revoked") {
+			t.Fatalf("expected token_revoked in concise CheckError, got %q", q.CheckError)
+		}
+	})
+
+	t.Run("auto-warmup failure preserves last_auto_warmup_error_detail and clears on success", func(t *testing.T) {
+		now := time.Date(2026, 12, 16, 6, 30, 0, 0, time.UTC)
+		cfg := DefaultConfig()
+		cfg.AutoWarmupEnabled = true
+		cfg.AutoWarmupJitterSeconds = 0
+
+		authClient := stubHostAuthClient{
+			files: []abi.HostAuthFileEntry{{AuthIndex: "auto-detail-1", Provider: "codex"}},
+		}
+
+		longDetail := `{"error":{"type":"server_error","message":"` + strings.Repeat("upstream failure detail ", 15) + `"}}`
+		succeed := false
+		s := NewScheduler(cfg, authClient, nil, func(authIndex, model, effort, prompt string) TriggerResponse {
+			if !succeed {
+				return TriggerResponse{
+					OK:          false,
+					StatusCode:  http.StatusBadGateway,
+					Error:       "upstream failed: server_error",
+					ErrorDetail: longDetail,
+				}
+			}
+			return TriggerResponse{OK: true, StatusCode: http.StatusOK}
+		})
+		s.now = func() time.Time { return now }
+		s.randDur = func(min, max time.Duration) time.Duration { return max }
+		s.stagger = 0
+		s.triggerStaggerMin = 0
+		s.triggerStaggerMax = 0
+		s.usageFetcher = func(authIndex, userAgent, originator string, timeout time.Duration) (*WhamUsageSnapshot, error) {
+			return &WhamUsageSnapshot{Allowed: true, PrimaryWindow: nil}, nil
+		}
+
+		s.RunOnce(context.Background())
+		qFail := s.QuotaFor("auto-detail-1")
+		if qFail == nil || qFail.LastAutoWarmupOK || qFail.LastAutoWarmupErrorDetail != longDetail {
+			t.Fatalf("expected LastAutoWarmupErrorDetail preserved on failure, got %+v", qFail)
+		}
+
+		now = now.Add(6 * time.Minute)
+		succeed = true
+		s.RunOnce(context.Background())
+		qOK := s.QuotaFor("auto-detail-1")
+		if qOK == nil || !qOK.LastAutoWarmupOK || qOK.LastAutoWarmupErrorDetail != "" || qOK.LastAutoWarmupError != "" {
+			t.Fatalf("expected LastAutoWarmupErrorDetail cleared on success, got %+v", qOK)
 		}
 	})
 }

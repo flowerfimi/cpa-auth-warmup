@@ -869,6 +869,89 @@ func TestHandleTriggerFailoverBlockedSummarizesUpstreamReason(t *testing.T) {
 	if strings.Contains(out.Error, "{") {
 		t.Fatalf("error must not leak raw JSON: %q", out.Error)
 	}
+	if !strings.Contains(out.ErrorDetail, `"usage_limit_reached"`) {
+		t.Fatalf("expected raw upstream JSON preserved in ErrorDetail, got %q", out.ErrorDetail)
+	}
+}
+
+func TestHandleTriggerLongReplyAndFullErrorDetail(t *testing.T) {
+	t.Run("preserves long reply_preview over 180 runes", func(t *testing.T) {
+		longReply := strings.Repeat("这是一段较长的回复内容用于验证完整保留。", 20) // 380 runes > 180
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "text/event-stream")
+			raw, _ := json.Marshal(map[string]any{
+				"type": "response.completed",
+				"response": map[string]any{
+					"output_text": longReply,
+				},
+			})
+			_, _ = w.Write([]byte("event: response.completed\ndata: " + string(raw) + "\n\n"))
+		}))
+		defer server.Close()
+
+		cfg := DefaultConfig()
+		cfg.CPABaseURL = server.URL
+		h := NewHandler(cfg, NewNonceStore(), stubHostAuthClient{})
+		h.SetHTTPClient(server.Client())
+
+		resp := h.HandleManagement(abi.ManagementRequest{
+			Method: http.MethodPost,
+			Path:   "/v0/management/plugins/cpa-auth-warmup/trigger",
+			Body:   []byte(`{"auth_index":"auth-long","model":"gpt-6-luna"}`),
+		})
+		var out TriggerResponse
+		if err := json.Unmarshal(resp.Body, &out); err != nil {
+			t.Fatalf("unmarshal failed: %v", err)
+		}
+		if !out.OK || out.ReplyPreview != longReply {
+			t.Fatalf("expected full long reply (%d runes), got %d runes: %q", len([]rune(longReply)), len([]rune(out.ReplyPreview)), out.ReplyPreview)
+		}
+	})
+
+	t.Run("preserves full JSON error_detail on 401/429 without 180-char cutoff", func(t *testing.T) {
+		longMsg := "Encountered invalidated oauth token for user; " + strings.Repeat("extra detail payload ", 15)
+		rawErrJSON, _ := json.Marshal(map[string]any{
+			"error": map[string]any{
+				"type":    "invalid_request_error",
+				"code":    "token_revoked",
+				"message": longMsg,
+			},
+		})
+		if len(rawErrJSON) <= 250 {
+			t.Fatalf("test fixture must exceed 250 chars, got %d", len(rawErrJSON))
+		}
+
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = w.Write(rawErrJSON)
+		}))
+		defer server.Close()
+
+		cfg := DefaultConfig()
+		cfg.CPABaseURL = server.URL
+		h := NewHandler(cfg, NewNonceStore(), stubHostAuthClient{})
+		h.SetHTTPClient(server.Client())
+
+		resp := h.HandleManagement(abi.ManagementRequest{
+			Method: http.MethodPost,
+			Path:   "/v0/management/plugins/cpa-auth-warmup/trigger",
+			Body:   []byte(`{"auth_index":"auth-401","model":"gpt-6-luna"}`),
+		})
+		var out TriggerResponse
+		if err := json.Unmarshal(resp.Body, &out); err != nil {
+			t.Fatalf("unmarshal failed: %v", err)
+		}
+		if out.OK || out.StatusCode != http.StatusUnauthorized {
+			t.Fatalf("expected 401 failure, got %+v", out)
+		}
+		if out.ErrorDetail != string(rawErrJSON) {
+			t.Fatalf("expected full untruncated ErrorDetail (%d chars), got (%d chars): %q", len(rawErrJSON), len(out.ErrorDetail), out.ErrorDetail)
+		}
+		if len([]rune(out.Error)) > maxErrorSummaryRunes+1 {
+			t.Fatalf("expected concise Error summary <= %d runes, got %d", maxErrorSummaryRunes, len([]rune(out.Error)))
+		}
+	})
 }
 
 type dynamicStubHostAuthClient struct {

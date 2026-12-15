@@ -292,7 +292,7 @@ func FetchCodexUsage(host HostUsageClient, authIndex, userAgent, originator stri
 	if statusCode < 200 || statusCode >= 300 {
 		return nil, &UsageHTTPError{
 			StatusCode: statusCode,
-			Body:       truncateRunes(string(respBody), 180),
+			Body:       truncateRunes(string(respBody), maxDetailRunes),
 		}
 	}
 

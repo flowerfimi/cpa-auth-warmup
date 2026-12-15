@@ -834,6 +834,68 @@
       color: var(--danger);
     }
 
+    .quota-note-clamp {
+      display: -webkit-box;
+      -webkit-line-clamp: 2;
+      -webkit-box-orient: vertical;
+      overflow: hidden;
+    }
+
+    .quota-note-row {
+      display: flex;
+      align-items: flex-end;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .quota-note-row .quota-note {
+      flex: 1;
+      min-width: 0;
+    }
+
+    .quota-note.is-clickable {
+      cursor: pointer;
+    }
+
+    .quota-note.is-clickable:hover {
+      text-decoration: underline;
+    }
+
+    .detail-link {
+      flex-shrink: 0;
+      padding: 1px 6px;
+      border-radius: 4px;
+      border: 1px solid currentColor;
+      background: transparent;
+      color: inherit;
+      font-family: var(--font-sans);
+      font-size: 11px;
+      font-weight: 500;
+      line-height: 1.45;
+      cursor: pointer;
+      opacity: 0.85;
+      transition: opacity 0.15s ease, background-color 0.15s ease;
+    }
+
+    .detail-link:hover {
+      opacity: 1;
+      background: rgba(15, 23, 42, 0.05);
+    }
+
+    .detail-link[hidden] {
+      display: none;
+    }
+
+    .result-footer {
+      display: flex;
+      justify-content: flex-end;
+      margin-top: 2px;
+    }
+
+    .result-footer[hidden] {
+      display: none;
+    }
+
     .quota-placeholder {
       min-height: 76px;
       border-radius: 10px;
@@ -967,6 +1029,162 @@
 
     .result-qa-text.q {
       color: var(--text);
+      -webkit-line-clamp: 2;
+    }
+
+    /* Detail modal */
+    .modal-backdrop {
+      position: fixed;
+      inset: 0;
+      z-index: 1000;
+      display: none;
+      align-items: center;
+      justify-content: center;
+      padding: 16px;
+      background: rgba(15, 23, 42, 0.45);
+      backdrop-filter: blur(2px);
+    }
+
+    .modal-backdrop.open {
+      display: flex;
+    }
+
+    .modal-dialog {
+      width: min(680px, calc(100vw - 32px));
+      max-height: 82vh;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      box-shadow: 0 20px 44px rgba(15, 23, 42, 0.2);
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+      font-family: var(--font-sans);
+    }
+
+    .modal-header {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 14px 18px;
+      border-bottom: 1px solid var(--border);
+      background: var(--surface-subtle);
+    }
+
+    .modal-title-wrap {
+      min-width: 0;
+      flex: 1;
+    }
+
+    .modal-title {
+      margin: 0;
+      font-size: 15px;
+      font-weight: 600;
+      color: var(--text);
+      line-height: 1.35;
+    }
+
+    .modal-subtitle {
+      margin: 3px 0 0;
+      font-size: 12px;
+      color: var(--text-muted);
+      font-variant-numeric: tabular-nums;
+      word-break: break-all;
+    }
+
+    .modal-header-actions {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      flex-shrink: 0;
+    }
+
+    .modal-copy-btn {
+      height: 30px;
+      padding: 0 10px;
+      font-size: 12px;
+      border-radius: 8px;
+    }
+
+    .modal-close-btn {
+      width: 30px;
+      height: 30px;
+      padding: 0;
+      border-radius: 8px;
+      font-size: 18px;
+      line-height: 1;
+    }
+
+    .modal-body {
+      padding: 16px 18px;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    .modal-section {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .modal-section-head {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--text-secondary);
+    }
+
+    .modal-summary {
+      padding: 9px 12px;
+      border-radius: 9px;
+      border: 1px solid var(--danger-border);
+      background: var(--danger-bg);
+      color: var(--danger);
+      font-size: 12.5px;
+      line-height: 1.5;
+      word-break: break-word;
+    }
+
+    .modal-summary.warn {
+      border-color: var(--warning-border);
+      background: var(--warning-bg);
+      color: var(--warning);
+    }
+
+    .modal-pre {
+      margin: 0;
+      padding: 12px 14px;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      background: #f8fafc;
+      color: var(--text);
+      font-family: var(--font-mono);
+      font-size: 12.5px;
+      line-height: 1.55;
+      white-space: pre-wrap;
+      word-break: break-word;
+      user-select: text;
+      overflow-x: auto;
+    }
+
+    .modal-text {
+      margin: 0;
+      padding: 11px 14px;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      background: #f8fafc;
+      color: var(--text);
+      font-family: var(--font-sans);
+      font-size: 13px;
+      line-height: 1.6;
+      white-space: pre-wrap;
+      word-break: break-word;
+      user-select: text;
     }
 
     /* Empty / loading state */
@@ -1233,6 +1451,22 @@
     <main id="auth-container"></main>
   </div>
 
+  <div id="detail-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="detail-modal-title">
+    <div class="modal-dialog">
+      <div class="modal-header">
+        <div class="modal-title-wrap">
+          <h2 id="detail-modal-title" class="modal-title">详情</h2>
+          <p id="detail-modal-subtitle" class="modal-subtitle"></p>
+        </div>
+        <div class="modal-header-actions">
+          <button id="detail-modal-copy" class="btn modal-copy-btn" type="button">复制完整内容</button>
+          <button id="detail-modal-close" class="btn btn-ghost modal-close-btn" type="button" aria-label="关闭">&times;</button>
+        </div>
+      </div>
+      <div id="detail-modal-body" class="modal-body"></div>
+    </div>
+  </div>
+
   <script>
     (() => {
       'use strict';
@@ -1301,8 +1535,12 @@
         batchCompleted: 0,
         batchTotal: 0,
         inFlight: new Set(),
-        results: new Map()
+        results: new Map(),
+        modalCopyText: '',
+        modalCopyTimer: null
       };
+
+      let pendingOverflowChecks = [];
 
       const el = {
         modelSelect: document.getElementById('model-select'),
@@ -1333,7 +1571,13 @@
         errorBannerText: document.getElementById('error-banner-text'),
         statusCounts: document.getElementById('status-counts'),
         lastUpdated: document.getElementById('last-updated'),
-        authContainer: document.getElementById('auth-container')
+        authContainer: document.getElementById('auth-container'),
+        detailModal: document.getElementById('detail-modal'),
+        detailModalTitle: document.getElementById('detail-modal-title'),
+        detailModalSubtitle: document.getElementById('detail-modal-subtitle'),
+        detailModalCopy: document.getElementById('detail-modal-copy'),
+        detailModalClose: document.getElementById('detail-modal-close'),
+        detailModalBody: document.getElementById('detail-modal-body')
       };
 
       function safeStorageGet(storage, key) {
@@ -1757,7 +2001,194 @@
         el.autoWarmupToggle.classList.toggle('is-busy', state.autoWarmupUpdating);
       }
 
-      function renderQuotaBox(quota) {
+      function formatDetailContent(raw) {
+        if (typeof raw !== 'string') return '';
+        const trimmed = raw.trim();
+        if (!trimmed) return '';
+        if ((trimmed.startsWith('{') && trimmed.endsWith('}')) || (trimmed.startsWith('[') && trimmed.endsWith(']'))) {
+          try {
+            return JSON.stringify(JSON.parse(trimmed), null, 2);
+          } catch {
+            return trimmed;
+          }
+        }
+        const objIdx = trimmed.indexOf('{');
+        const arrIdx = trimmed.indexOf('[');
+        const candidates = [objIdx, arrIdx].filter((i) => i > 0).sort((a, b) => a - b);
+        for (const idx of candidates) {
+          const prefix = trimmed.slice(0, idx).trimEnd();
+          const jsonPart = trimmed.slice(idx).trim();
+          try {
+            const parsed = JSON.parse(jsonPart);
+            return prefix + '\n' + JSON.stringify(parsed, null, 2);
+          } catch {
+            // Try next candidate or fall back to raw text.
+          }
+        }
+        return trimmed;
+      }
+
+      async function copyTextToClipboard(text) {
+        if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+          try {
+            await navigator.clipboard.writeText(text);
+            return true;
+          } catch {
+            // Fall through to legacy textarea copy in non-HTTPS/iframe contexts.
+          }
+        }
+        try {
+          const ta = document.createElement('textarea');
+          ta.value = text;
+          ta.setAttribute('readonly', '');
+          ta.style.position = 'fixed';
+          ta.style.left = '-9999px';
+          ta.style.top = '0';
+          document.body.appendChild(ta);
+          ta.select();
+          const ok = document.execCommand('copy');
+          document.body.removeChild(ta);
+          return ok;
+        } catch {
+          return false;
+        }
+      }
+
+      function closeDetailModal() {
+        el.detailModal.classList.remove('open');
+        if (state.modalCopyTimer) {
+          clearTimeout(state.modalCopyTimer);
+          state.modalCopyTimer = null;
+        }
+        el.detailModalCopy.textContent = '复制完整内容';
+      }
+
+      function openDetailModal(opts) {
+        el.detailModalTitle.textContent = opts.title || '详情';
+        el.detailModalSubtitle.textContent = opts.subtitle || '';
+        el.detailModalSubtitle.hidden = !opts.subtitle;
+        el.detailModalBody.textContent = '';
+
+        if (state.modalCopyTimer) {
+          clearTimeout(state.modalCopyTimer);
+          state.modalCopyTimer = null;
+        }
+        el.detailModalCopy.textContent = '复制完整内容';
+
+        if (opts.mode === 'qa') {
+          const promptText = opts.prompt ? String(opts.prompt).trim() : '';
+          const replyText = opts.reply ? String(opts.reply) : '请求已完成（无文本预览）';
+
+          if (promptText) {
+            const qSec = document.createElement('div');
+            qSec.className = 'modal-section';
+            const qHead = document.createElement('div');
+            qHead.className = 'modal-section-head';
+            const qTag = document.createElement('span');
+            qTag.className = 'result-qa-tag q';
+            qTag.textContent = '问';
+            const qLabel = document.createElement('span');
+            qLabel.textContent = '发送的提示词';
+            qHead.appendChild(qTag);
+            qHead.appendChild(qLabel);
+            const qBody = document.createElement('div');
+            qBody.className = 'modal-text';
+            qBody.textContent = promptText;
+            qSec.appendChild(qHead);
+            qSec.appendChild(qBody);
+            el.detailModalBody.appendChild(qSec);
+          }
+
+          const aSec = document.createElement('div');
+          aSec.className = 'modal-section';
+          const aHead = document.createElement('div');
+          aHead.className = 'modal-section-head';
+          const aTag = document.createElement('span');
+          aTag.className = 'result-qa-tag a';
+          aTag.textContent = '答';
+          const aLabel = document.createElement('span');
+          aLabel.textContent = '模型回复';
+          aHead.appendChild(aTag);
+          aHead.appendChild(aLabel);
+          const aBody = document.createElement('div');
+          aBody.className = 'modal-text';
+          aBody.textContent = replyText;
+          aSec.appendChild(aHead);
+          aSec.appendChild(aBody);
+          el.detailModalBody.appendChild(aSec);
+
+          state.modalCopyText = promptText ? ('问：' + promptText + '\n\n答：' + replyText) : replyText;
+        } else {
+          const promptText = opts.prompt ? String(opts.prompt).trim() : '';
+          const summaryText = opts.summary ? String(opts.summary).trim() : '';
+          const rawDetail = opts.detail ? String(opts.detail).trim() : summaryText;
+
+          if (promptText) {
+            const qSec = document.createElement('div');
+            qSec.className = 'modal-section';
+            const qHead = document.createElement('div');
+            qHead.className = 'modal-section-head';
+            const qTag = document.createElement('span');
+            qTag.className = 'result-qa-tag q';
+            qTag.textContent = '问';
+            const qLabel = document.createElement('span');
+            qLabel.textContent = '发送的提示词';
+            qHead.appendChild(qTag);
+            qHead.appendChild(qLabel);
+            const qBody = document.createElement('div');
+            qBody.className = 'modal-text';
+            qBody.textContent = promptText;
+            qSec.appendChild(qHead);
+            qSec.appendChild(qBody);
+            el.detailModalBody.appendChild(qSec);
+          }
+
+          if (summaryText && summaryText !== rawDetail) {
+            const sumEl = document.createElement('div');
+            sumEl.className = 'modal-summary' + (opts.tone === 'warn' ? ' warn' : '');
+            sumEl.textContent = summaryText;
+            el.detailModalBody.appendChild(sumEl);
+          }
+
+          const dSec = document.createElement('div');
+          dSec.className = 'modal-section';
+          const dHead = document.createElement('div');
+          dHead.className = 'modal-section-head';
+          dHead.textContent = '完整响应内容';
+          const pre = document.createElement('pre');
+          pre.className = 'modal-pre';
+          pre.textContent = formatDetailContent(rawDetail) || '无详细信息';
+          dSec.appendChild(dHead);
+          dSec.appendChild(pre);
+          el.detailModalBody.appendChild(dSec);
+
+          state.modalCopyText = rawDetail || summaryText;
+        }
+
+        el.detailModal.classList.add('open');
+      }
+
+      function scheduleOverflowCheck(elements, onOverflow) {
+        pendingOverflowChecks.push({ elements: elements, onOverflow: onOverflow });
+      }
+
+      function flushOverflowChecks() {
+        const checks = pendingOverflowChecks;
+        pendingOverflowChecks = [];
+        if (checks.length === 0) return;
+        window.requestAnimationFrame(() => {
+          for (const item of checks) {
+            const overflowed = item.elements.some(
+              (node) => node && node.scrollHeight > node.clientHeight + 1
+            );
+            if (overflowed) {
+              item.onOverflow();
+            }
+          }
+        });
+      }
+
+      function renderQuotaBox(quota, accountLabel) {
         const box = document.createElement('div');
         box.className = 'quota-box';
 
@@ -1811,18 +2242,61 @@
         }
 
         if (quota.last_auto_warmup_at) {
-          const lastEl = document.createElement('div');
           const lastTime = formatMonthDayTime(quota.last_auto_warmup_at, true);
           if (quota.last_auto_warmup_ok) {
+            const lastEl = document.createElement('div');
             lastEl.className = 'quota-note ok';
             lastEl.textContent = '上次自动预热：' + lastTime + ' · 成功';
+            lastEl.title = String(quota.last_auto_warmup_at);
+            footerNodes.push(lastEl);
           } else {
-            lastEl.className = 'quota-note danger';
-            const errSuffix = quota.last_auto_warmup_error ? '（' + quota.last_auto_warmup_error + '）' : '';
-            lastEl.textContent = '上次自动预热：' + lastTime + ' · 失败' + errSuffix;
+            const errText = quota.last_auto_warmup_error ? String(quota.last_auto_warmup_error).trim() : '';
+            const errDetail = quota.last_auto_warmup_error_detail
+              ? String(quota.last_auto_warmup_error_detail).trim()
+              : '';
+            const summaryLine = '上次自动预热：' + lastTime + ' · 失败' + (errText ? '（' + errText + '）' : '');
+            const row = document.createElement('div');
+            row.className = 'quota-note-row';
+            const lastEl = document.createElement('div');
+            lastEl.className = 'quota-note danger quota-note-clamp';
+            lastEl.textContent = summaryLine;
+            lastEl.title = errText || String(quota.last_auto_warmup_at);
+
+            const moreBtn = document.createElement('button');
+            moreBtn.type = 'button';
+            moreBtn.className = 'detail-link';
+            moreBtn.style.color = 'var(--danger)';
+            moreBtn.textContent = '查看完整';
+            const hasExtraDetail = Boolean(errDetail && errDetail !== errText);
+            moreBtn.hidden = !hasExtraDetail;
+
+            const openAutoErr = () => {
+              openDetailModal({
+                mode: 'error',
+                tone: 'danger',
+                title: '自动预热失败详情',
+                subtitle: [accountLabel, lastTime].filter(Boolean).join(' · '),
+                summary: errText || '自动预热失败',
+                detail: errDetail || errText
+              });
+            };
+
+            moreBtn.addEventListener('click', openAutoErr);
+            if (hasExtraDetail) {
+              lastEl.classList.add('is-clickable');
+              lastEl.addEventListener('click', openAutoErr);
+            } else {
+              scheduleOverflowCheck([lastEl], () => {
+                moreBtn.hidden = false;
+                lastEl.classList.add('is-clickable');
+                lastEl.addEventListener('click', openAutoErr);
+              });
+            }
+
+            row.appendChild(lastEl);
+            row.appendChild(moreBtn);
+            footerNodes.push(row);
           }
-          lastEl.title = String(quota.last_auto_warmup_at);
-          footerNodes.push(lastEl);
         }
 
         if (quota.auto_warmup_paused) {
@@ -1837,11 +2311,51 @@
         }
 
         if (quota.check_error) {
+          const checkErr = String(quota.check_error).trim();
+          const checkErrDetail = quota.check_error_detail ? String(quota.check_error_detail).trim() : '';
+          const row = document.createElement('div');
+          row.className = 'quota-note-row';
+
           const errEl = document.createElement('div');
-          errEl.className = 'quota-note warn';
-          errEl.textContent = '额度检查异常：' + String(quota.check_error);
-          errEl.title = String(quota.check_error);
-          footerNodes.push(errEl);
+          errEl.className = 'quota-note warn quota-note-clamp';
+          errEl.textContent = '额度检查异常：' + checkErr;
+          errEl.title = checkErr;
+
+          const moreBtn = document.createElement('button');
+          moreBtn.type = 'button';
+          moreBtn.className = 'detail-link';
+          moreBtn.style.color = 'var(--warning)';
+          moreBtn.textContent = '查看完整';
+          const hasExtraDetail = Boolean(checkErrDetail && checkErrDetail !== checkErr);
+          moreBtn.hidden = !hasExtraDetail;
+
+          const checkedTime = quota.last_checked_at ? formatMonthDayTime(quota.last_checked_at, true) : '';
+          const openCheckErr = () => {
+            openDetailModal({
+              mode: 'error',
+              tone: 'warn',
+              title: '额度检查异常详情',
+              subtitle: [accountLabel, checkedTime].filter(Boolean).join(' · '),
+              summary: checkErr,
+              detail: checkErrDetail || checkErr
+            });
+          };
+
+          moreBtn.addEventListener('click', openCheckErr);
+          if (hasExtraDetail) {
+            errEl.classList.add('is-clickable');
+            errEl.addEventListener('click', openCheckErr);
+          } else {
+            scheduleOverflowCheck([errEl], () => {
+              moreBtn.hidden = false;
+              errEl.classList.add('is-clickable');
+              errEl.addEventListener('click', openCheckErr);
+            });
+          }
+
+          row.appendChild(errEl);
+          row.appendChild(moreBtn);
+          footerNodes.push(row);
         }
 
         if (footerNodes.length > 0) {
@@ -1910,7 +2424,7 @@
         el.statusCounts.textContent = summary;
       }
 
-      function renderResultBox(result) {
+      function renderResultBox(result, accountLabel) {
         const box = document.createElement('div');
         box.className = 'result-box ' + (result.ok ? 'ok' : 'fail');
 
@@ -1938,6 +2452,8 @@
         box.appendChild(head);
 
         const promptText = result.prompt ? String(result.prompt).trim() : '';
+        const subtitle = [accountLabel].concat(parts).filter(Boolean).join(' · ');
+        const clampNodes = [];
 
         if (result.ok) {
           const qa = document.createElement('div');
@@ -1956,6 +2472,7 @@
             qRow.appendChild(qTag);
             qRow.appendChild(qText);
             qa.appendChild(qRow);
+            clampNodes.push(qText);
           }
 
           const answerText = result.reply_preview ? String(result.reply_preview) : '请求已完成（无文本预览）';
@@ -1971,8 +2488,32 @@
           aRow.appendChild(aTag);
           aRow.appendChild(aText);
           qa.appendChild(aRow);
+          clampNodes.push(aText);
 
           box.appendChild(qa);
+
+          const footer = document.createElement('div');
+          footer.className = 'result-footer';
+          footer.hidden = true;
+          const moreBtn = document.createElement('button');
+          moreBtn.type = 'button';
+          moreBtn.className = 'detail-link';
+          moreBtn.textContent = '查看完整';
+          moreBtn.addEventListener('click', () => {
+            openDetailModal({
+              mode: 'qa',
+              title: '预热对话详情',
+              subtitle: subtitle,
+              prompt: promptText,
+              reply: answerText
+            });
+          });
+          footer.appendChild(moreBtn);
+          box.appendChild(footer);
+
+          scheduleOverflowCheck(clampNodes, () => {
+            footer.hidden = false;
+          });
         } else {
           if (promptText) {
             const qa = document.createElement('div');
@@ -1990,14 +2531,45 @@
             qRow.appendChild(qText);
             qa.appendChild(qRow);
             box.appendChild(qa);
+            clampNodes.push(qText);
           }
 
           const errText = result.error || '请求失败';
+          const errDetail = result.error_detail ? String(result.error_detail).trim() : '';
           const preview = document.createElement('div');
           preview.className = 'result-preview';
           preview.textContent = errText;
           preview.title = errText;
           box.appendChild(preview);
+          clampNodes.push(preview);
+
+          const hasExtraDetail = Boolean(errDetail && errDetail !== errText);
+          const footer = document.createElement('div');
+          footer.className = 'result-footer';
+          footer.hidden = !hasExtraDetail;
+          const moreBtn = document.createElement('button');
+          moreBtn.type = 'button';
+          moreBtn.className = 'detail-link';
+          moreBtn.textContent = '查看完整';
+          moreBtn.addEventListener('click', () => {
+            openDetailModal({
+              mode: 'error',
+              tone: 'danger',
+              title: '预热失败详情',
+              subtitle: subtitle,
+              prompt: promptText,
+              summary: errText,
+              detail: errDetail || errText
+            });
+          });
+          footer.appendChild(moreBtn);
+          box.appendChild(footer);
+
+          if (!hasExtraDetail) {
+            scheduleOverflowCheck(clampNodes, () => {
+              footer.hidden = false;
+            });
+          }
         }
 
         return box;
@@ -2090,14 +2662,14 @@
 
         // Quota & auto-warmup info
         if (auth.quota && typeof auth.quota === 'object') {
-          card.appendChild(renderQuotaBox(auth.quota));
+          card.appendChild(renderQuotaBox(auth.quota, primaryTitle));
         } else if (state.quotaRefreshing && !isDisabled) {
           card.appendChild(renderQuotaPlaceholder());
         }
 
         // Inline result (above action button so all card buttons stay bottom-aligned)
         if (result) {
-          card.appendChild(renderResultBox(result));
+          card.appendChild(renderResultBox(result, primaryTitle));
         }
 
         // Action button
@@ -2132,6 +2704,7 @@
       }
 
       function renderAuthList() {
+        pendingOverflowChecks = [];
         updateStatusStrip();
         updateWarmupAllButton();
         el.authContainer.textContent = '';
@@ -2168,6 +2741,7 @@
           grid.appendChild(renderAuthCard(auth));
         }
         el.authContainer.appendChild(grid);
+        flushOverflowChecks();
       }
 
       async function parseJsonSafely(resp) {
@@ -2334,7 +2908,8 @@
               auth_index: data.auth_index || authIndex,
               prompt: typeof data.prompt === 'string' ? data.prompt : '',
               reply_preview: data.reply_preview || '',
-              error: data.error || (data.ok ? '' : '请求失败')
+              error: data.error || (data.ok ? '' : '请求失败'),
+              error_detail: typeof data.error_detail === 'string' ? data.error_detail : ''
             });
           } else {
             const fallbackErr = (data && (data.error || data.message || data._rawText)) || ('HTTP ' + resp.status);
@@ -2344,8 +2919,10 @@
               duration_ms: 0,
               model: model,
               auth_index: authIndex,
+              prompt: '',
               reply_preview: '',
-              error: fallbackErr
+              error: fallbackErr,
+              error_detail: (data && data._rawText) ? String(data._rawText) : ''
             });
           }
         } catch (err) {
@@ -2696,6 +3273,34 @@
         el.keyInput.value = '';
         safeStorageRemove(window.localStorage, STORAGE_MGMT_KEY);
         updateKeyIndicator();
+      });
+
+      el.detailModalClose.addEventListener('click', () => {
+        closeDetailModal();
+      });
+
+      el.detailModal.addEventListener('click', (e) => {
+        if (e.target === el.detailModal) {
+          closeDetailModal();
+        }
+      });
+
+      el.detailModalCopy.addEventListener('click', async () => {
+        const ok = await copyTextToClipboard(state.modalCopyText || '');
+        if (state.modalCopyTimer) {
+          clearTimeout(state.modalCopyTimer);
+        }
+        el.detailModalCopy.textContent = ok ? '已复制' : '复制失败';
+        state.modalCopyTimer = setTimeout(() => {
+          state.modalCopyTimer = null;
+          el.detailModalCopy.textContent = '复制完整内容';
+        }, 1600);
+      });
+
+      document.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape' && el.detailModal.classList.contains('open')) {
+          closeDetailModal();
+        }
       });
 
       window.addEventListener('beforeunload', () => {

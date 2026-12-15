@@ -32,7 +32,9 @@ const (
 	resourceBaseFull      = "/v0/resource/plugins/cpa-auth-warmup"
 
 	maxWarmupResponseBytes = 2 << 20 // 2 MiB
-	maxReplyPreviewRunes   = 180
+	maxDetailRunes         = 4000
+	maxReplyPreviewRunes   = maxDetailRunes
+	maxErrorSummaryRunes   = 180
 )
 
 // HostAuthClient abstracts CPA's host.auth.list, host.auth.models, and host.routing.reset_cooldown callbacks.
@@ -104,6 +106,7 @@ type TriggerResponse struct {
 	Prompt       string `json:"prompt,omitempty"`
 	ReplyPreview string `json:"reply_preview"`
 	Error        string `json:"error"`
+	ErrorDetail  string `json:"error_detail,omitempty"`
 }
 
 // Handler serves the embedded management UI and REST endpoints for cpa-auth-warmup.
@@ -425,8 +428,8 @@ func (h *Handler) handleTrigger(body []byte) abi.ManagementResponse {
 	if sched := h.getScheduler(); sched != nil {
 		if result.OK {
 			sched.RecordOptimisticWarmupSuccess(authIndex, time.Now())
-		} else if IsAuthRevokedError(result.StatusCode, result.Error) {
-			sched.RecordAuthRevoked(authIndex, result.Error)
+		} else if IsAuthRevokedError(result.StatusCode, result.Error) || IsAuthRevokedError(result.StatusCode, result.ErrorDetail) {
+			sched.RecordAuthRevoked(authIndex, firstNonEmpty(result.ErrorDetail, result.Error))
 		}
 	}
 	return jsonResponse(http.StatusOK, result)
@@ -463,12 +466,13 @@ func (h *Handler) Trigger(authIndex, model, reasoningEffort, prompt string) Trig
 		}
 		if effUnavailable {
 			return TriggerResponse{
-				OK:         false,
-				StatusCode: http.StatusServiceUnavailable,
-				Model:      model,
-				AuthIndex:  authIndex,
-				Prompt:     resolvedPrompt,
-				Error:      formatAuthUnavailableError(targetAuth),
+				OK:          false,
+				StatusCode:  http.StatusServiceUnavailable,
+				Model:       model,
+				AuthIndex:   authIndex,
+				Prompt:      resolvedPrompt,
+				Error:       formatAuthUnavailableError(targetAuth),
+				ErrorDetail: truncateRunes(targetAuth.StatusMessage, maxDetailRunes),
 			}
 		}
 		// Clear CPA's stale in-memory cooldown so CPA's router selects this credential cleanly.
@@ -547,28 +551,42 @@ func (h *Handler) Trigger(authIndex, model, reasoningEffort, prompt string) Trig
 	resp, err := client.Do(httpReq)
 	durationMs := time.Since(start).Milliseconds()
 	if err != nil {
+		fullErr := fmt.Sprintf("回环请求 CPA 失败: %v", err)
+		summary := truncateRunes(fullErr, maxErrorSummaryRunes)
+		detail := ""
+		if utf8.RuneCountInString(fullErr) > maxErrorSummaryRunes {
+			detail = truncateRunes(fullErr, maxDetailRunes)
+		}
 		return TriggerResponse{
-			OK:         false,
-			StatusCode: 0,
-			DurationMs: durationMs,
-			Model:      model,
-			AuthIndex:  authIndex,
-			Prompt:     resolvedPrompt,
-			Error:      fmt.Sprintf("回环请求 CPA 失败: %v", err),
+			OK:          false,
+			StatusCode:  0,
+			DurationMs:  durationMs,
+			Model:       model,
+			AuthIndex:   authIndex,
+			Prompt:      resolvedPrompt,
+			Error:       summary,
+			ErrorDetail: detail,
 		}
 	}
 	defer resp.Body.Close()
 
 	respBody, readErr := io.ReadAll(io.LimitReader(resp.Body, maxWarmupResponseBytes))
 	if readErr != nil {
+		fullErr := fmt.Sprintf("读取响应内容失败: %v", readErr)
+		summary := truncateRunes(fullErr, maxErrorSummaryRunes)
+		detail := ""
+		if utf8.RuneCountInString(fullErr) > maxErrorSummaryRunes {
+			detail = truncateRunes(fullErr, maxDetailRunes)
+		}
 		return TriggerResponse{
-			OK:         false,
-			StatusCode: resp.StatusCode,
-			DurationMs: durationMs,
-			Model:      model,
-			AuthIndex:  authIndex,
-			Prompt:     resolvedPrompt,
-			Error:      fmt.Sprintf("读取响应内容失败: %v", readErr),
+			OK:          false,
+			StatusCode:  resp.StatusCode,
+			DurationMs:  durationMs,
+			Model:       model,
+			AuthIndex:   authIndex,
+			Prompt:      resolvedPrompt,
+			Error:       summary,
+			ErrorDetail: detail,
 		}
 	}
 
@@ -585,6 +603,9 @@ func (h *Handler) Trigger(authIndex, model, reasoningEffort, prompt string) Trig
 	}
 
 	errMsg := extractErrorMessage(resp.StatusCode, respBody)
+	rawRespDetail := truncateRunes(string(bytes.TrimSpace(respBody)), maxDetailRunes)
+	errorDetail := rawRespDetail
+
 	if resp.StatusCode == http.StatusBadGateway || resp.StatusCode == http.StatusServiceUnavailable {
 		var statusMsg, nextRetry, primaryReset, secondaryReset string
 		var primaryPct, secondaryPct int
@@ -600,6 +621,9 @@ func (h *Handler) Trigger(authIndex, model, reasoningEffort, prompt string) Trig
 				secondaryReset = q.SecondaryResetAt
 			}
 		}
+		if strings.TrimSpace(statusMsg) != "" {
+			errorDetail = truncateRunes(statusMsg, maxDetailRunes)
+		}
 		quotaReset := primaryReset
 		if secondaryPct >= 100 && secondaryReset != "" {
 			quotaReset = secondaryReset
@@ -612,13 +636,14 @@ func (h *Handler) Trigger(authIndex, model, reasoningEffort, prompt string) Trig
 	}
 
 	return TriggerResponse{
-		OK:         false,
-		StatusCode: resp.StatusCode,
-		DurationMs: durationMs,
-		Model:      model,
-		AuthIndex:  authIndex,
-		Prompt:     resolvedPrompt,
-		Error:      errMsg,
+		OK:          false,
+		StatusCode:  resp.StatusCode,
+		DurationMs:  durationMs,
+		Model:       model,
+		AuthIndex:   authIndex,
+		Prompt:      resolvedPrompt,
+		Error:       errMsg,
+		ErrorDetail: errorDetail,
 	}
 }
 
@@ -980,14 +1005,14 @@ func extractErrorMessage(statusCode int, body []byte) string {
 	}
 	if err := json.Unmarshal(trimmed, &parsed); err == nil {
 		if msg := strings.TrimSpace(parsed.Error.Message); msg != "" {
-			return truncateRunes(msg, maxReplyPreviewRunes)
+			return truncateRunes(msg, maxErrorSummaryRunes)
 		}
 		if msg := strings.TrimSpace(parsed.Message); msg != "" {
-			return truncateRunes(msg, maxReplyPreviewRunes)
+			return truncateRunes(msg, maxErrorSummaryRunes)
 		}
 	}
 
-	return truncateRunes(string(trimmed), maxReplyPreviewRunes)
+	return truncateRunes(string(trimmed), maxErrorSummaryRunes)
 }
 
 func truncateRunes(s string, maxRunes int) string {
