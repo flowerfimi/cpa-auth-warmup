@@ -13,12 +13,14 @@ import (
 
 const (
 	PluginID      = "cpa-auth-warmup"
-	PluginVersion = "0.3.1"
+	PluginVersion = "0.3.2"
 
 	DefaultModel           = "gpt-6-luna"
 	DefaultReasoningEffort = "low"
 	DefaultUserAgent       = "Codex Desktop/0.177.1 (Ubuntu 24.4.0; x86_64) unknown (Codex Desktop; 26.1212.32238)"
 	DefaultOriginator      = "Codex Desktop"
+	DefaultUsageUserAgent  = "codex-tui/0.154.0 (Mac OS 26.5.2; arm64) iTerm.app/3.6.11 (codex-tui; 0.154.0)"
+	DefaultUsageOriginator = "codex-tui"
 	FixedPrompt            = "你好呀~"
 	DefaultBaseURL        = "http://127.0.0.1:8317"
 	EndpointResponses     = "/v1/responses"
@@ -49,6 +51,8 @@ type Config struct {
 	Prompt                 string `json:"prompt"`
 	UserAgent              string `json:"user_agent"`
 	Originator             string `json:"originator"`
+	UsageUserAgent         string `json:"usage_user_agent"`
+	UsageOriginator        string `json:"usage_originator"`
 	TimeoutSeconds         int    `json:"timeout_seconds"`
 	AutoWarmupEnabled      bool   `json:"auto_warmup_enabled"`
 	AutoWarmupDelaySeconds int    `json:"auto_warmup_delay_seconds"`
@@ -65,6 +69,8 @@ func DefaultConfig() Config {
 		Prompt:                 FixedPrompt,
 		UserAgent:              DefaultUserAgent,
 		Originator:             DefaultOriginator,
+		UsageUserAgent:         DefaultUsageUserAgent,
+		UsageOriginator:        DefaultUsageOriginator,
 		TimeoutSeconds:         DefaultTimeoutSeconds,
 		AutoWarmupEnabled:      DefaultAutoWarmupEnabled,
 		AutoWarmupDelaySeconds: DefaultAutoWarmupDelaySeconds,
@@ -132,6 +138,18 @@ func ConfigFields() []abi.ConfigField {
 			Type:        "string",
 			Default:     DefaultOriginator,
 			Description: "回环发送到 CPA 标准接口时使用的 Originator 请求头",
+		},
+		{
+			Name:        "usage_user_agent",
+			Type:        "string",
+			Default:     DefaultUsageUserAgent,
+			Description: "直连查询 Codex wham/usage 时使用的 User-Agent（默认与 CPA 出站伪装一致）",
+		},
+		{
+			Name:        "usage_originator",
+			Type:        "string",
+			Default:     DefaultUsageOriginator,
+			Description: "直连查询 Codex wham/usage 时使用的 Originator（默认与 CPA 出站伪装一致）",
 		},
 		{
 			Name:        "timeout_seconds",
@@ -225,6 +243,16 @@ func (c Config) normalize() (Config, error) {
 		c.Originator = DefaultOriginator
 	}
 
+	c.UsageUserAgent = strings.TrimSpace(c.UsageUserAgent)
+	if c.UsageUserAgent == "" {
+		c.UsageUserAgent = DefaultUsageUserAgent
+	}
+
+	c.UsageOriginator = strings.TrimSpace(c.UsageOriginator)
+	if c.UsageOriginator == "" {
+		c.UsageOriginator = DefaultUsageOriginator
+	}
+
 	if c.TimeoutSeconds <= 0 {
 		c.TimeoutSeconds = DefaultTimeoutSeconds
 	}
@@ -282,6 +310,10 @@ func parseFlatYAML(input string, cfg *Config) error {
 			cfg.UserAgent = val
 		case "originator":
 			cfg.Originator = val
+		case "usage_user_agent":
+			cfg.UsageUserAgent = val
+		case "usage_originator":
+			cfg.UsageOriginator = val
 		case "timeout_seconds":
 			if val == "" {
 				continue

@@ -86,7 +86,7 @@ func TestFetchCodexUsageAndJWTAccountID(t *testing.T) {
 		},
 	}
 
-	snap, err := FetchCodexUsage(client, "oauth-1", DefaultUserAgent, 10*time.Second)
+	snap, err := FetchCodexUsage(client, "oauth-1", "", "", 10*time.Second)
 	if err != nil {
 		t.Fatalf("FetchCodexUsage failed: %v", err)
 	}
@@ -99,9 +99,18 @@ func TestFetchCodexUsageAndJWTAccountID(t *testing.T) {
 	if got := client.lastReq.Headers["Chatgpt-Account-Id"]; len(got) != 1 || got[0] != "acct-from-jwt" {
 		t.Fatalf("expected Chatgpt-Account-Id from JWT, got %v", got)
 	}
+	if got := client.lastReq.Headers["User-Agent"]; len(got) != 1 || got[0] != DefaultUsageUserAgent {
+		t.Fatalf("expected outbound User-Agent=%q, got %v", DefaultUsageUserAgent, got)
+	}
+	if got := client.lastReq.Headers["Originator"]; len(got) != 1 || got[0] != DefaultUsageOriginator {
+		t.Fatalf("expected outbound Originator=%q, got %v", DefaultUsageOriginator, got)
+	}
+	if got := client.lastReq.Headers["Accept"]; len(got) != 1 || got[0] != "application/json" {
+		t.Fatalf("expected Accept=application/json, got %v", got)
+	}
 
 	// Non-OAuth entry without access_token must return ErrNotOAuth.
-	if _, err := FetchCodexUsage(client, "apikey-1", DefaultUserAgent, 10*time.Second); !errors.Is(err, ErrNotOAuth) {
+	if _, err := FetchCodexUsage(client, "apikey-1", "", "", 10*time.Second); !errors.Is(err, ErrNotOAuth) {
 		t.Fatalf("expected ErrNotOAuth, got %v", err)
 	}
 
@@ -138,7 +147,7 @@ func TestSchedulerActiveWindowZeroPercentDoesNotTrigger(t *testing.T) {
 	s.now = func() time.Time { return now }
 	s.stagger = 0
 	s.postWarmupRefreshDelay = 0
-	s.usageFetcher = func(authIndex, userAgent string, timeout time.Duration) (*WhamUsageSnapshot, error) {
+	s.usageFetcher = func(authIndex, userAgent, originator string, timeout time.Duration) (*WhamUsageSnapshot, error) {
 		return &WhamUsageSnapshot{
 			Allowed:      true,
 			LimitReached: false,
@@ -206,7 +215,7 @@ func TestSchedulerIdleWindowTriggersOnceAndRespectsCooldown(t *testing.T) {
 	s.now = func() time.Time { return now }
 	s.stagger = 0
 	s.postWarmupRefreshDelay = 0
-	s.usageFetcher = func(authIndex, userAgent string, timeout time.Duration) (*WhamUsageSnapshot, error) {
+	s.usageFetcher = func(authIndex, userAgent, originator string, timeout time.Duration) (*WhamUsageSnapshot, error) {
 		if authIndex == "codex-idle-nil" {
 			return &WhamUsageSnapshot{
 				Allowed:       true,
@@ -273,7 +282,7 @@ func TestSchedulerSafetyGuardsSkipIneligible(t *testing.T) {
 	s.now = func() time.Time { return now }
 	s.stagger = 0
 	s.postWarmupRefreshDelay = 0
-	s.usageFetcher = func(authIndex, userAgent string, timeout time.Duration) (*WhamUsageSnapshot, error) {
+	s.usageFetcher = func(authIndex, userAgent, originator string, timeout time.Duration) (*WhamUsageSnapshot, error) {
 		switch authIndex {
 		case "weekly-full":
 			return &WhamUsageSnapshot{
@@ -316,7 +325,7 @@ func TestSchedulerErrorBackoffPreventsSpam(t *testing.T) {
 	s.now = func() time.Time { return now }
 	s.stagger = 0
 	s.postWarmupRefreshDelay = 0
-	s.usageFetcher = func(authIndex, userAgent string, timeout time.Duration) (*WhamUsageSnapshot, error) {
+	s.usageFetcher = func(authIndex, userAgent, originator string, timeout time.Duration) (*WhamUsageSnapshot, error) {
 		return &WhamUsageSnapshot{Allowed: true, PrimaryWindow: nil}, nil
 	}
 
@@ -353,7 +362,7 @@ func TestSchedulerToggleAndCleanStop(t *testing.T) {
 	authClient := stubHostAuthClient{files: []abi.HostAuthFileEntry{}}
 	h := NewHandler(cfg, NewNonceStore(), authClient)
 	s := NewScheduler(cfg, authClient, nil, h.Trigger)
-	s.usageFetcher = func(authIndex, userAgent string, timeout time.Duration) (*WhamUsageSnapshot, error) {
+	s.usageFetcher = func(authIndex, userAgent, originator string, timeout time.Duration) (*WhamUsageSnapshot, error) {
 		return &WhamUsageSnapshot{Allowed: true}, nil
 	}
 	h.SetScheduler(s)
@@ -416,7 +425,7 @@ func TestHandlerAuthsPopulatesQuotaEvenWhenAutoWarmupDisabled(t *testing.T) {
 		return TriggerResponse{OK: true, StatusCode: 200}
 	})
 	s.now = func() time.Time { return now }
-	s.usageFetcher = func(authIndex, userAgent string, timeout time.Duration) (*WhamUsageSnapshot, error) {
+	s.usageFetcher = func(authIndex, userAgent, originator string, timeout time.Duration) (*WhamUsageSnapshot, error) {
 		return &WhamUsageSnapshot{
 			Allowed: true,
 			PrimaryWindow: &WhamWindow{
@@ -486,7 +495,7 @@ func TestAutoWarmupRuntimeTimingUpdateAndValidation(t *testing.T) {
 	h := NewHandler(cfg, NewNonceStore(), authClient)
 	s := NewScheduler(cfg, authClient, nil, h.Trigger)
 	s.now = func() time.Time { return now }
-	s.usageFetcher = func(authIndex, userAgent string, timeout time.Duration) (*WhamUsageSnapshot, error) {
+	s.usageFetcher = func(authIndex, userAgent, originator string, timeout time.Duration) (*WhamUsageSnapshot, error) {
 		return &WhamUsageSnapshot{
 			Allowed: true,
 			PrimaryWindow: &WhamWindow{
@@ -567,7 +576,7 @@ func TestSchedulerWeeklyOnlyAndDualWindowCases(t *testing.T) {
 		s.now = func() time.Time { return now }
 		s.stagger = 0
 		s.postWarmupRefreshDelay = 0
-		s.usageFetcher = func(authIndex, userAgent string, timeout time.Duration) (*WhamUsageSnapshot, error) {
+		s.usageFetcher = func(authIndex, userAgent, originator string, timeout time.Duration) (*WhamUsageSnapshot, error) {
 			// OpenAI puts the 7d window in primary_window with secondary_window == nil.
 			if weeklyActive {
 				return &WhamUsageSnapshot{
@@ -640,7 +649,7 @@ func TestSchedulerWeeklyOnlyAndDualWindowCases(t *testing.T) {
 			seenWeeklyWindow:   true,
 			last5hWarmupAt:     now.Add(-2 * time.Hour),
 		}
-		s.usageFetcher = func(authIndex, userAgent string, timeout time.Duration) (*WhamUsageSnapshot, error) {
+		s.usageFetcher = func(authIndex, userAgent, originator string, timeout time.Duration) (*WhamUsageSnapshot, error) {
 			return &WhamUsageSnapshot{
 				Allowed: true,
 				PrimaryWindow: &WhamWindow{
@@ -691,7 +700,7 @@ func TestSchedulerWeeklyOnlyAndDualWindowCases(t *testing.T) {
 		s.now = func() time.Time { return now }
 		s.stagger = 0
 		s.postWarmupRefreshDelay = 0
-		s.usageFetcher = func(authIndex, userAgent string, timeout time.Duration) (*WhamUsageSnapshot, error) {
+		s.usageFetcher = func(authIndex, userAgent, originator string, timeout time.Duration) (*WhamUsageSnapshot, error) {
 			return &WhamUsageSnapshot{
 				Allowed: true,
 				PrimaryWindow: &WhamWindow{
@@ -740,7 +749,7 @@ func TestSchedulerWeeklyOnlyAndDualWindowCases(t *testing.T) {
 		s.now = func() time.Time { return now }
 		s.stagger = 0
 		s.postWarmupRefreshDelay = 0
-		s.usageFetcher = func(authIndex, userAgent string, timeout time.Duration) (*WhamUsageSnapshot, error) {
+		s.usageFetcher = func(authIndex, userAgent, originator string, timeout time.Duration) (*WhamUsageSnapshot, error) {
 			return &WhamUsageSnapshot{
 				Allowed: true,
 				PrimaryWindow: &WhamWindow{
@@ -821,7 +830,7 @@ func TestStaleCooldownNormalizationResetAndAsyncRefresh(t *testing.T) {
 		s.now = func() time.Time { return now }
 		s.stagger = 0
 		s.postWarmupRefreshDelay = 0
-		s.usageFetcher = func(authIndex, userAgent string, timeout time.Duration) (*WhamUsageSnapshot, error) {
+		s.usageFetcher = func(authIndex, userAgent, originator string, timeout time.Duration) (*WhamUsageSnapshot, error) {
 			return &WhamUsageSnapshot{
 				Allowed:       true,
 				PrimaryWindow: nil,
@@ -866,7 +875,7 @@ func TestStaleCooldownNormalizationResetAndAsyncRefresh(t *testing.T) {
 		s.now = func() time.Time { return now }
 		s.stagger = 0
 		s.postWarmupRefreshDelay = 0
-		s.usageFetcher = func(authIndex, userAgent string, timeout time.Duration) (*WhamUsageSnapshot, error) {
+		s.usageFetcher = func(authIndex, userAgent, originator string, timeout time.Duration) (*WhamUsageSnapshot, error) {
 			return &WhamUsageSnapshot{
 				Allowed: true,
 				PrimaryWindow: &WhamWindow{
@@ -911,7 +920,7 @@ func TestStaleCooldownNormalizationResetAndAsyncRefresh(t *testing.T) {
 		})
 		s.now = func() time.Time { return now }
 		s.stagger = 0
-		s.usageFetcher = func(authIndex, userAgent string, timeout time.Duration) (*WhamUsageSnapshot, error) {
+		s.usageFetcher = func(authIndex, userAgent, originator string, timeout time.Duration) (*WhamUsageSnapshot, error) {
 			return &WhamUsageSnapshot{
 				Allowed:      false,
 				LimitReached: true,
@@ -971,7 +980,7 @@ func TestStaleCooldownNormalizationResetAndAsyncRefresh(t *testing.T) {
 		cfg := DefaultConfig()
 		h := NewHandler(cfg, NewNonceStore(), authClient)
 		s := NewScheduler(cfg, authClient, nil, h.Trigger)
-		s.usageFetcher = func(authIndex, userAgent string, timeout time.Duration) (*WhamUsageSnapshot, error) {
+		s.usageFetcher = func(authIndex, userAgent, originator string, timeout time.Duration) (*WhamUsageSnapshot, error) {
 			<-gate
 			return &WhamUsageSnapshot{Allowed: true}, nil
 		}

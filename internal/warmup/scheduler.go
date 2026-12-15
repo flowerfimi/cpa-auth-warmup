@@ -55,7 +55,7 @@ type QuotaStatus struct {
 }
 
 // UsageFetcherFunc fetches a WhamUsageSnapshot for a single auth_index.
-type UsageFetcherFunc func(authIndex, userAgent string, timeout time.Duration) (*WhamUsageSnapshot, error)
+type UsageFetcherFunc func(authIndex, userAgent, originator string, timeout time.Duration) (*WhamUsageSnapshot, error)
 
 // TriggerFunc executes a single warmup request via Handler.Trigger.
 type TriggerFunc func(authIndex, model, reasoningEffort, prompt string) TriggerResponse
@@ -119,8 +119,8 @@ type Scheduler struct {
 func NewScheduler(cfg Config, authClient HostAuthClient, usageClient HostUsageClient, triggerFn TriggerFunc) *Scheduler {
 	var fetcher UsageFetcherFunc
 	if usageClient != nil {
-		fetcher = func(authIndex, userAgent string, timeout time.Duration) (*WhamUsageSnapshot, error) {
-			return FetchCodexUsage(usageClient, authIndex, userAgent, timeout)
+		fetcher = func(authIndex, userAgent, originator string, timeout time.Duration) (*WhamUsageSnapshot, error) {
+			return FetchCodexUsage(usageClient, authIndex, userAgent, originator, timeout)
 		}
 	}
 	return &Scheduler{
@@ -313,7 +313,8 @@ func (s *Scheduler) RefreshQuotasAsync(auths []abi.HostAuthFileEntry) bool {
 		s.mu.Unlock()
 		return false
 	}
-	userAgent := s.cfg.UserAgent
+	usageUA := s.cfg.UsageUserAgent
+	usageOriginator := s.cfg.UsageOriginator
 	timeout := effectiveUsageTimeout(s.cfg.Timeout())
 	delay := time.Duration(s.delaySeconds) * time.Second
 
@@ -363,7 +364,7 @@ func (s *Scheduler) RefreshQuotasAsync(auths []abi.HostAuthFileEntry) bool {
 				return
 			}
 
-			snap, err := s.usageFetcher(authIdx, userAgent, timeout)
+			snap, err := s.usageFetcher(authIdx, usageUA, usageOriginator, timeout)
 			s.recordUsageResult(authIdx, snap, err, s.now(), delay)
 		}()
 	}
@@ -378,7 +379,8 @@ func (s *Scheduler) EnsureFreshQuotas(auths []abi.HostAuthFileEntry) {
 	}
 	now := s.now()
 	s.mu.Lock()
-	userAgent := s.cfg.UserAgent
+	usageUA := s.cfg.UsageUserAgent
+	usageOriginator := s.cfg.UsageOriginator
 	timeout := effectiveUsageTimeout(s.cfg.Timeout())
 	delay := time.Duration(s.delaySeconds) * time.Second
 	var toFetch []abi.HostAuthFileEntry
@@ -403,7 +405,7 @@ func (s *Scheduler) EnsureFreshQuotas(auths []abi.HostAuthFileEntry) {
 
 	for _, f := range toFetch {
 		idx := authIndexOf(f)
-		snap, err := s.usageFetcher(idx, userAgent, timeout)
+		snap, err := s.usageFetcher(idx, usageUA, usageOriginator, timeout)
 		s.recordUsageResult(idx, snap, err, s.now(), delay)
 	}
 }
@@ -419,8 +421,9 @@ func (s *Scheduler) SchedulePostManualRefresh(authIndex string) {
 		return
 	}
 	delay := s.postManualRefreshDelay
-	userAgent := s.cfg.UserAgent
-	timeout := s.cfg.Timeout()
+	usageUA := s.cfg.UsageUserAgent
+	usageOriginator := s.cfg.UsageOriginator
+	timeout := effectiveUsageTimeout(s.cfg.Timeout())
 	warmupDelay := time.Duration(s.delaySeconds) * time.Second
 	s.mu.Unlock()
 
@@ -434,7 +437,7 @@ func (s *Scheduler) SchedulePostManualRefresh(authIndex string) {
 		if stopped {
 			return
 		}
-		snap, err := s.usageFetcher(authIndex, userAgent, timeout)
+		snap, err := s.usageFetcher(authIndex, usageUA, usageOriginator, timeout)
 		s.recordUsageResult(authIndex, snap, err, s.now(), warmupDelay)
 	}()
 }
@@ -526,7 +529,8 @@ func (s *Scheduler) RunOnce(ctx context.Context) time.Time {
 	prompt := firstNonEmpty(s.prompt, FixedPrompt)
 	delay := time.Duration(s.delaySeconds) * time.Second
 	scanInterval := s.scanInterval
-	userAgent := s.cfg.UserAgent
+	usageUA := s.cfg.UsageUserAgent
+	usageOriginator := s.cfg.UsageOriginator
 	timeout := effectiveUsageTimeout(s.cfg.Timeout())
 	stagger := s.stagger
 	postDelay := s.postWarmupRefreshDelay
@@ -591,7 +595,7 @@ func (s *Scheduler) RunOnce(ctx context.Context) time.Time {
 		}
 		s.mu.Unlock()
 
-		snap, errFetch := s.usageFetcher(idx, userAgent, timeout)
+		snap, errFetch := s.usageFetcher(idx, usageUA, usageOriginator, timeout)
 		checkTime := s.now()
 		s.recordUsageResult(idx, snap, errFetch, checkTime, delay)
 
@@ -706,7 +710,7 @@ func (s *Scheduler) RunOnce(ctx context.Context) time.Time {
 			if postDelay > 0 && !sleepCtx(ctx, postDelay) {
 				return nextWake
 			}
-			if postSnap, errPost := s.usageFetcher(idx, userAgent, timeout); errPost == nil {
+			if postSnap, errPost := s.usageFetcher(idx, usageUA, usageOriginator, timeout); errPost == nil {
 				postTime := s.now()
 				s.recordUsageResult(idx, postSnap, nil, postTime, delay)
 				s.mu.Lock()

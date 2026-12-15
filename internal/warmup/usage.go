@@ -186,7 +186,7 @@ type codexAuthFileJSON struct {
 }
 
 // FetchCodexUsage fetches the Codex 5h & weekly usage snapshot for authIndex.
-func FetchCodexUsage(host HostUsageClient, authIndex, userAgent string, timeout time.Duration) (*WhamUsageSnapshot, error) {
+func FetchCodexUsage(host HostUsageClient, authIndex, userAgent, originator string, timeout time.Duration) (*WhamUsageSnapshot, error) {
 	if host == nil {
 		return nil, errors.New("host usage client is not initialized")
 	}
@@ -217,7 +217,8 @@ func FetchCodexUsage(host HostUsageClient, authIndex, userAgent string, timeout 
 	headers := map[string][]string{
 		"Authorization": {"Bearer " + accessToken},
 		"Accept":        {"application/json"},
-		"User-Agent":    {firstNonEmpty(userAgent, DefaultUserAgent)},
+		"User-Agent":    {firstNonEmpty(userAgent, DefaultUsageUserAgent)},
+		"Originator":    {firstNonEmpty(originator, DefaultUsageOriginator)},
 	}
 	if accountID != "" {
 		headers["Chatgpt-Account-Id"] = []string{accountID}
