@@ -117,6 +117,14 @@ func (cgoHostAuthClient) ResetCooldown(authIndex string) error {
 	return callHostJSON(abi.MethodHostRoutingResetCooldown, abi.HostRoutingResetCooldownRequest{AuthIndex: authIndex}, &resp)
 }
 
+func (cgoHostAuthClient) Log(level, message string, fields map[string]any) {
+	_ = callHostJSON(abi.MethodHostLog, abi.HostLogRequest{
+		Level:   level,
+		Message: message,
+		Fields:  fields,
+	}, nil)
+}
+
 var (
 	runtimeOnce sync.Once
 	nonceStore  *warmup.NonceStore
@@ -133,6 +141,7 @@ func ensureRuntime() {
 		interceptor = warmup.NewInterceptor(nonceStore)
 		handler = warmup.NewHandler(cfg, nonceStore, hostClient)
 		scheduler = warmup.NewScheduler(cfg, hostClient, hostClient, handler.Trigger)
+		scheduler.SetLogger(hostClient.Log)
 		handler.SetScheduler(scheduler)
 	})
 }
@@ -194,31 +203,31 @@ func cliproxyPluginShutdown() {
 
 func handleMethod(method string, requestBytes []byte) ([]byte, error) {
 	switch method {
-	case abi.MethodPluginRegister, abi.MethodPluginReconfigure:
-		var req abi.RegisterRequest
-		if len(requestBytes) > 0 {
-			if err := json.Unmarshal(requestBytes, &req); err != nil {
-				return nil, fmt.Errorf("decode %s: %w", method, err)
-			}
-		}
-		cfg, err := warmup.ParseConfigYAML(req.ConfigYAML)
+	case abi.MethodPluginRegister:
+		cfg, err := parseRegisterConfig(method, requestBytes)
 		if err != nil {
-			return nil, fmt.Errorf("parse config_yaml: %w", err)
+			return nil, err
 		}
 		handler.UpdateConfig(cfg)
 		scheduler.ApplyConfig(cfg)
-		return okEnvelope(abi.RegisterResponse{
-			SchemaVersion: abi.SchemaVersion,
-			Metadata:      pluginMetadata(),
-			Capabilities: abi.Capabilities{
-				ManagementAPI:                    true,
-				RequestInterceptor:               true,
-				RequestInterceptorOmitBodyBefore: true,
-				RequestInterceptorOmitBodyAfter:  true,
-			},
-		})
+		return registerOKResponse()
 
-	case abi.MethodPluginQuiesce, abi.MethodPluginShutdown:
+	case abi.MethodPluginReconfigure:
+		cfg, err := parseRegisterConfig(method, requestBytes)
+		if err != nil {
+			return nil, err
+		}
+		handler.UpdateConfig(cfg)
+		scheduler.Reconfigure(cfg)
+		return registerOKResponse()
+
+	case abi.MethodPluginQuiesce:
+		if scheduler != nil {
+			scheduler.Pause()
+		}
+		return okEnvelope(struct{}{})
+
+	case abi.MethodPluginShutdown:
 		if scheduler != nil {
 			scheduler.Stop()
 		}
@@ -251,6 +260,33 @@ func handleMethod(method string, requestBytes []byte) ([]byte, error) {
 	default:
 		return errorEnvelope("unknown_method", "unknown method: "+method), nil
 	}
+}
+
+func parseRegisterConfig(method string, requestBytes []byte) (warmup.Config, error) {
+	var req abi.RegisterRequest
+	if len(requestBytes) > 0 {
+		if err := json.Unmarshal(requestBytes, &req); err != nil {
+			return warmup.Config{}, fmt.Errorf("decode %s: %w", method, err)
+		}
+	}
+	cfg, err := warmup.ParseConfigYAML(req.ConfigYAML)
+	if err != nil {
+		return warmup.Config{}, fmt.Errorf("parse config_yaml: %w", err)
+	}
+	return cfg, nil
+}
+
+func registerOKResponse() ([]byte, error) {
+	return okEnvelope(abi.RegisterResponse{
+		SchemaVersion: abi.SchemaVersion,
+		Metadata:      pluginMetadata(),
+		Capabilities: abi.Capabilities{
+			ManagementAPI:                    true,
+			RequestInterceptor:               true,
+			RequestInterceptorOmitBodyBefore: true,
+			RequestInterceptorOmitBodyAfter:  true,
+		},
+	})
 }
 
 func pluginMetadata() abi.Metadata {

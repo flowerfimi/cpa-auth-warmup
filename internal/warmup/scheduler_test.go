@@ -6,7 +6,9 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -1345,6 +1347,612 @@ func TestV042FullErrorDetailPreservation(t *testing.T) {
 		qOK := s.QuotaFor("auto-detail-1")
 		if qOK == nil || !qOK.LastAutoWarmupOK || qOK.LastAutoWarmupErrorDetail != "" || qOK.LastAutoWarmupError != "" {
 			t.Fatalf("expected LastAutoWarmupErrorDetail cleared on success, got %+v", qOK)
+		}
+	})
+}
+
+func boolPtr(v bool) *bool { return &v }
+func intPtr(v int) *int    { return &v }
+
+type countingAuthClient struct {
+	files  []abi.HostAuthFileEntry
+	calls  atomic.Int32
+	onList chan struct{}
+	listFn func()
+}
+
+func (c *countingAuthClient) ListAuthFiles() ([]abi.HostAuthFileEntry, error) {
+	if c.listFn != nil {
+		c.listFn()
+	}
+	c.calls.Add(1)
+	if c.onList != nil {
+		select {
+		case c.onList <- struct{}{}:
+		default:
+		}
+	}
+	return c.files, nil
+}
+
+func (c *countingAuthClient) ListAuthModels() ([]abi.HostAuthModelsEntry, error) {
+	return nil, nil
+}
+
+func (c *countingAuthClient) ResetCooldown(authIndex string) error {
+	return nil
+}
+
+type logRecord struct {
+	level   string
+	message string
+	fields  map[string]any
+}
+
+type recordingLogger struct {
+	mu      sync.Mutex
+	records []logRecord
+}
+
+func (l *recordingLogger) Log(level, message string, fields map[string]any) {
+	cp := make(map[string]any, len(fields))
+	for k, v := range fields {
+		cp[k] = v
+	}
+	l.mu.Lock()
+	l.records = append(l.records, logRecord{
+		level:   level,
+		message: message,
+		fields:  cp,
+	})
+	l.mu.Unlock()
+}
+
+func (l *recordingLogger) snapshot() []logRecord {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	out := make([]logRecord, len(l.records))
+	copy(out, l.records)
+	return out
+}
+
+func waitForSignal(t *testing.T, ch <-chan struct{}, desc string) {
+	t.Helper()
+	select {
+	case <-ch:
+	case <-time.After(2 * time.Second):
+		t.Fatalf("timed out waiting for %s", desc)
+	}
+}
+
+func assertNoSignal(t *testing.T, ch <-chan struct{}, wait time.Duration, desc string) {
+	t.Helper()
+	select {
+	case <-ch:
+		t.Fatalf("unexpected %s", desc)
+	case <-time.After(wait):
+	}
+}
+
+func schedulerLoopState(s *Scheduler) (running, paused, stopped bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.cancel != nil, s.paused, s.stopped
+}
+
+func TestSchedulerReconfigurePreservesRuntimeOnUnchangedConfig(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.AutoWarmupEnabled = false
+
+	authClient := &countingAuthClient{onList: make(chan struct{}, 8)}
+	s := NewScheduler(cfg, authClient, nil, nil)
+	s.usageFetcher = func(authIndex, userAgent, originator string, timeout time.Duration) (*WhamUsageSnapshot, error) {
+		return &WhamUsageSnapshot{Allowed: true}, nil
+	}
+	defer s.Stop()
+
+	s.ApplyConfig(cfg)
+	if authClient.calls.Load() != 0 {
+		t.Fatalf("expected 0 scans while disabled, got %d", authClient.calls.Load())
+	}
+
+	s.SetRuntime(boolPtr(true), "custom", "high", "runtime-prompt", intPtr(30), intPtr(0), intPtr(15), false)
+	waitForSignal(t, authClient.onList, "initial scan after SetRuntime")
+	assertNoSignal(t, authClient.onList, 100*time.Millisecond, "duplicate scan after initial start")
+	if got := authClient.calls.Load(); got != 1 {
+		t.Fatalf("expected 1 scan before Reconfigure, got %d", got)
+	}
+
+	// Unchanged plugin config (e.g. unrelated config.yaml edit) keeps runtime overrides and avoids wakeup.
+	s.Reconfigure(cfg)
+	assertNoSignal(t, authClient.onList, 120*time.Millisecond, "wakeup on unchanged Reconfigure")
+	if got := authClient.calls.Load(); got != 1 {
+		t.Fatalf("expected scan count to remain 1, got %d", got)
+	}
+
+	st := s.Status()
+	if !st.Enabled || st.Model != "custom" || st.ReasoningEffort != "high" || st.Prompt != "runtime-prompt" || st.DelaySeconds != 30 || st.JitterSeconds != 0 || st.ScanMinutes != 15 {
+		t.Fatalf("expected runtime overrides preserved, got %+v", st)
+	}
+}
+
+func TestSchedulerReconfigureAppliesChangedConfigFieldsOnly(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	resetAt := now.Add(3 * time.Hour)
+
+	cfg := DefaultConfig()
+	cfg.AutoWarmupEnabled = false
+	cfg.AutoWarmupDelaySeconds = 60
+	cfg.AutoWarmupJitterSeconds = 0
+	cfg.AutoWarmupScanMinutes = 60
+	cfg.DefaultModel = "model-a"
+
+	authClient := &countingAuthClient{
+		files:  []abi.HostAuthFileEntry{{AuthIndex: "codex-1", Provider: "codex"}},
+		onList: make(chan struct{}, 8),
+	}
+	s := NewScheduler(cfg, authClient, nil, func(authIndex, model, effort, prompt string) TriggerResponse {
+		return TriggerResponse{OK: true, StatusCode: http.StatusOK}
+	})
+	s.stagger = 0
+	s.usageFetcher = func(authIndex, userAgent, originator string, timeout time.Duration) (*WhamUsageSnapshot, error) {
+		return &WhamUsageSnapshot{
+			Allowed: true,
+			PrimaryWindow: &WhamWindow{
+				UsedPercent:        10,
+				LimitWindowSeconds: 18000,
+				ResetAfterSeconds:  10800,
+				ResetAt:            resetAt.Unix(),
+			},
+		}, nil
+	}
+	defer s.Stop()
+
+	s.ApplyConfig(cfg)
+	s.EnsureFreshQuotas(authClient.files)
+
+	// Override enabled in runtime only.
+	s.SetRuntime(boolPtr(true), "", "", "", nil, nil, nil, false)
+	waitForSignal(t, authClient.onList, "initial scan after SetRuntime")
+
+	// Changing only default_model updates model while keeping enabled=true.
+	cfgModel := cfg
+	cfgModel.DefaultModel = "model-b"
+	s.Reconfigure(cfgModel)
+	st := s.Status()
+	if st.Model != "model-b" || !st.Enabled {
+		t.Fatalf("expected model=model-b and enabled=true, got %+v", st)
+	}
+	waitForSignal(t, authClient.onList, "wakeup on model change")
+
+	// Changing delay_seconds recomputes cached nextAutoWarmupAt immediately.
+	cfgTiming := cfgModel
+	cfgTiming.AutoWarmupDelaySeconds = 120
+	s.Reconfigure(cfgTiming)
+	q := s.QuotaFor("codex-1")
+	if q == nil || q.NextAutoWarmupAt == "" {
+		t.Fatalf("expected populated NextAutoWarmupAt, got %+v", q)
+	}
+	parsedNext, err := time.Parse(time.RFC3339, q.NextAutoWarmupAt)
+	if err != nil {
+		t.Fatalf("parse NextAutoWarmupAt %q: %v", q.NextAutoWarmupAt, err)
+	}
+	expectedNext := resetAt.Add(120 * time.Second)
+	if !parsedNext.Equal(expectedNext) {
+		t.Fatalf("expected NextAutoWarmupAt=%s, got %s", expectedNext.Format(time.RFC3339), q.NextAutoWarmupAt)
+	}
+	waitForSignal(t, authClient.onList, "wakeup on timing change")
+
+	// Sync config enabled=true (matches runtime), then flip to false to stop the loop.
+	cfgEnabled := cfgTiming
+	cfgEnabled.AutoWarmupEnabled = true
+	s.Reconfigure(cfgEnabled)
+	if !s.Status().Enabled {
+		t.Fatal("expected enabled=true after syncing config baseline")
+	}
+
+	cfgDisabled := cfgEnabled
+	cfgDisabled.AutoWarmupEnabled = false
+	s.Reconfigure(cfgDisabled)
+	if s.Status().Enabled {
+		t.Fatal("expected enabled=false after Reconfigure disabled auto-warmup")
+	}
+	if running, _, _ := schedulerLoopState(s); running {
+		t.Fatal("expected background loop stopped after disabling via Reconfigure")
+	}
+	assertNoSignal(t, authClient.onList, 100*time.Millisecond, "scan after disabling via Reconfigure")
+}
+
+func TestSchedulerReconfigureEchoSkipsDuplicateWakeupAndJitterReroll(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	resetAt := now.Add(3 * time.Hour)
+
+	cfg := DefaultConfig()
+	cfg.AutoWarmupEnabled = false
+	cfg.AutoWarmupDelaySeconds = 60
+	cfg.AutoWarmupJitterSeconds = 180
+	cfg.AutoWarmupScanMinutes = 60
+
+	var jitterRolls atomic.Int32
+	authClient := &countingAuthClient{
+		files:  []abi.HostAuthFileEntry{{AuthIndex: "codex-1", Provider: "codex"}},
+		onList: make(chan struct{}, 8),
+	}
+	s := NewScheduler(cfg, authClient, nil, nil)
+	s.stagger = 0
+	s.randDur = func(min, max time.Duration) time.Duration {
+		n := jitterRolls.Add(1)
+		return time.Duration(n*10) * time.Second
+	}
+	s.usageFetcher = func(authIndex, userAgent, originator string, timeout time.Duration) (*WhamUsageSnapshot, error) {
+		return &WhamUsageSnapshot{
+			Allowed: true,
+			PrimaryWindow: &WhamWindow{
+				UsedPercent:        5,
+				LimitWindowSeconds: 18000,
+				ResetAfterSeconds:  10800,
+				ResetAt:            resetAt.Unix(),
+			},
+		}, nil
+	}
+	defer s.Stop()
+
+	s.ApplyConfig(cfg)
+	s.EnsureFreshQuotas(authClient.files)
+
+	s.SetRuntime(boolPtr(true), "gpt-5.4", "medium", "hi", intPtr(45), intPtr(120), intPtr(30), false)
+	waitForSignal(t, authClient.onList, "initial scan after SetRuntime")
+	assertNoSignal(t, authClient.onList, 100*time.Millisecond, "duplicate scan after SetRuntime")
+
+	rollsBefore := jitterRolls.Load()
+	callsBefore := authClient.calls.Load()
+	s.mu.Lock()
+	jitterBefore := s.states["codex-1"].jitterOffset
+	s.mu.Unlock()
+	if rollsBefore != 2 || jitterBefore != 20*time.Second || callsBefore != 1 {
+		t.Fatalf("unexpected state before echo: rolls=%d jitter=%v calls=%d", rollsBefore, jitterBefore, callsBefore)
+	}
+
+	// Simulate async PATCH reload delivering the exact same settings already active in runtime.
+	echoCfg := cfg
+	echoCfg.AutoWarmupEnabled = true
+	echoCfg.DefaultModel = "gpt-5.4"
+	echoCfg.DefaultReasoningEffort = "medium"
+	echoCfg.Prompt = "hi"
+	echoCfg.AutoWarmupDelaySeconds = 45
+	echoCfg.AutoWarmupJitterSeconds = 120
+	echoCfg.AutoWarmupScanMinutes = 30
+	s.Reconfigure(echoCfg)
+
+	assertNoSignal(t, authClient.onList, 120*time.Millisecond, "duplicate wakeup on echo Reconfigure")
+	s.mu.Lock()
+	jitterAfter := s.states["codex-1"].jitterOffset
+	s.mu.Unlock()
+	if jitterRolls.Load() != rollsBefore || jitterAfter != jitterBefore {
+		t.Fatalf("echo Reconfigure must not reroll jitter: rolls %d->%d jitter %v->%v", rollsBefore, jitterRolls.Load(), jitterBefore, jitterAfter)
+	}
+	if authClient.calls.Load() != callsBefore {
+		t.Fatalf("echo Reconfigure must not trigger extra scan: calls %d->%d", callsBefore, authClient.calls.Load())
+	}
+
+	// Baseline was synced, so a subsequent config change to false takes effect.
+	offCfg := echoCfg
+	offCfg.AutoWarmupEnabled = false
+	s.Reconfigure(offCfg)
+	if s.Status().Enabled {
+		t.Fatal("expected enabled=false after subsequent config disable")
+	}
+}
+
+func TestSchedulerQuiescePauseAndRollbackResume(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.AutoWarmupEnabled = true
+
+	authClient := &countingAuthClient{onList: make(chan struct{}, 8)}
+	s := NewScheduler(cfg, authClient, nil, nil)
+	s.usageFetcher = func(authIndex, userAgent, originator string, timeout time.Duration) (*WhamUsageSnapshot, error) {
+		return &WhamUsageSnapshot{Allowed: true}, nil
+	}
+	defer s.Stop()
+
+	s.ApplyConfig(cfg)
+	waitForSignal(t, authClient.onList, "initial scan on ApplyConfig")
+
+	s.Pause()
+	if running, paused, stopped := schedulerLoopState(s); running || !paused || stopped {
+		t.Fatalf("expected paused non-stopped loop, got running=%v paused=%v stopped=%v", running, paused, stopped)
+	}
+	callsAfterPause := authClient.calls.Load()
+
+	// SetRuntime must not restart the loop while paused.
+	s.SetRuntime(boolPtr(true), "", "", "", nil, nil, nil, true)
+	if running, paused, stopped := schedulerLoopState(s); running || !paused || stopped {
+		t.Fatalf("expected loop to stay paused after SetRuntime, got running=%v paused=%v stopped=%v", running, paused, stopped)
+	}
+	assertNoSignal(t, authClient.onList, 100*time.Millisecond, "scan while paused after SetRuntime")
+	if authClient.calls.Load() != callsAfterPause {
+		t.Fatalf("expected no scan while paused, calls %d->%d", callsAfterPause, authClient.calls.Load())
+	}
+
+	// Rollback Reconfigure with identical config resumes the loop once.
+	s.Reconfigure(cfg)
+	waitForSignal(t, authClient.onList, "resumed scan after rollback Reconfigure")
+	assertNoSignal(t, authClient.onList, 100*time.Millisecond, "duplicate scan after rollback resume")
+	if running, paused, stopped := schedulerLoopState(s); !running || paused || stopped {
+		t.Fatalf("expected running unpaused loop after rollback, got running=%v paused=%v stopped=%v", running, paused, stopped)
+	}
+
+	// Stop is permanent; Pause and Reconfigure must not clear stopped or restart the loop.
+	s.Stop()
+	s.Pause()
+	if running, _, stopped := schedulerLoopState(s); running || !stopped {
+		t.Fatalf("expected permanently stopped loop, got running=%v stopped=%v", running, stopped)
+	}
+	callsAfterStop := authClient.calls.Load()
+
+	s.Reconfigure(cfg)
+	assertNoSignal(t, authClient.onList, 100*time.Millisecond, "scan after Reconfigure on stopped scheduler")
+	if running, _, stopped := schedulerLoopState(s); running || !stopped {
+		t.Fatalf("expected loop to remain stopped after Reconfigure, got running=%v stopped=%v", running, stopped)
+	}
+	if authClient.calls.Load() != callsAfterStop {
+		t.Fatalf("expected no scan after Stop, calls %d->%d", callsAfterStop, authClient.calls.Load())
+	}
+}
+
+func TestSchedulerLoggerEmitsLifecycleWithoutSecrets(t *testing.T) {
+	const (
+		secretKey          = "sk-super-secret-api-key"
+		secretPrompt       = "secret-prompt-token-xyz"
+		secretInstructions = "secret-instructions-token-xyz"
+		runtimePrompt      = "another-secret-runtime-prompt"
+	)
+
+	cfg := DefaultConfig()
+	cfg.APIKey = secretKey
+	cfg.Prompt = secretPrompt
+	cfg.Instructions = secretInstructions
+	cfg.AutoWarmupEnabled = false
+	cfg.DefaultModel = "model-1"
+
+	authClient := &countingAuthClient{onList: make(chan struct{}, 8)}
+	logger := &recordingLogger{}
+	s := NewScheduler(cfg, authClient, nil, nil)
+	s.usageFetcher = func(authIndex, userAgent, originator string, timeout time.Duration) (*WhamUsageSnapshot, error) {
+		return &WhamUsageSnapshot{Allowed: true}, nil
+	}
+	// Calling s.Status() inside the logger confirms log callbacks run outside s.mu.
+	s.SetLogger(func(level, message string, fields map[string]any) {
+		_ = s.Status()
+		logger.Log(level, message, fields)
+	})
+	defer s.Stop()
+
+	s.ApplyConfig(cfg)
+	// Unchanged reconfigure must not emit a log record.
+	s.Reconfigure(cfg)
+
+	s.SetRuntime(boolPtr(true), "", "", runtimePrompt, nil, nil, nil, false)
+	waitForSignal(t, authClient.onList, "scan after SetRuntime")
+
+	cfgModel := cfg
+	cfgModel.DefaultModel = "model-2"
+	s.Reconfigure(cfgModel)
+
+	// Echo of runtime enabled=true must not emit a log record.
+	cfgEcho := cfgModel
+	cfgEcho.AutoWarmupEnabled = true
+	s.Reconfigure(cfgEcho)
+
+	// Turning enabled off via config logs enabled=false.
+	cfgOff := cfgEcho
+	cfgOff.AutoWarmupEnabled = false
+	s.Reconfigure(cfgOff)
+
+	s.Pause()
+	s.Pause() // idempotent
+	s.Stop()
+	s.Stop() // idempotent
+
+	recs := logger.snapshot()
+	wantEvents := []string{"register", "runtime", "reconfigure", "reconfigure", "pause", "stop"}
+	if len(recs) != len(wantEvents) {
+		t.Fatalf("expected %d log records %v, got %d: %+v", len(wantEvents), wantEvents, len(recs), recs)
+	}
+	for i, want := range wantEvents {
+		rec := recs[i]
+		if rec.level != "info" {
+			t.Fatalf("record %d: expected level=info, got %q", i, rec.level)
+		}
+		if got, _ := rec.fields["event"].(string); got != want {
+			t.Fatalf("record %d: expected event=%q, got %q (fields=%+v)", i, want, got, rec.fields)
+		}
+		for _, forbidden := range []string{"api_key", "prompt", "instructions"} {
+			if _, exists := rec.fields[forbidden]; exists {
+				t.Fatalf("record %d (%s) leaked forbidden field %q", i, want, forbidden)
+			}
+		}
+		rawFields, err := json.Marshal(rec.fields)
+		if err != nil {
+			t.Fatalf("marshal record %d fields: %v", i, err)
+		}
+		combined := rec.message + " " + string(rawFields)
+		for _, secret := range []string{secretKey, secretPrompt, secretInstructions, runtimePrompt} {
+			if strings.Contains(combined, secret) {
+				t.Fatalf("record %d (%s) leaked secret %q in %s", i, want, secret, combined)
+			}
+		}
+	}
+	if enabled, ok := recs[3].fields["enabled"].(bool); !ok || enabled {
+		t.Fatalf("expected disable reconfigure record to log enabled=false, got %+v", recs[3].fields)
+	}
+}
+
+func TestSchedulerConcurrentLifecycleAndRefresh(t *testing.T) {
+	t.Run("disable does not block on slow refresh while pause drains it", func(t *testing.T) {
+		gate := make(chan struct{})
+		var closeOnce sync.Once
+		closeGate := func() { closeOnce.Do(func() { close(gate) }) }
+		entered := make(chan struct{}, 1)
+
+		cfg := DefaultConfig()
+		cfg.AutoWarmupEnabled = true
+		authClient := &countingAuthClient{onList: make(chan struct{}, 8)}
+		s := NewScheduler(cfg, authClient, nil, nil)
+		s.usageFetcher = func(authIndex, userAgent, originator string, timeout time.Duration) (*WhamUsageSnapshot, error) {
+			select {
+			case entered <- struct{}{}:
+			default:
+			}
+			<-gate
+			return &WhamUsageSnapshot{Allowed: true}, nil
+		}
+		defer s.Stop()
+		defer closeGate()
+
+		s.ApplyConfig(cfg)
+		waitForSignal(t, authClient.onList, "initial scan")
+
+		refreshFiles := []abi.HostAuthFileEntry{{AuthIndex: "slow-1", Provider: "codex"}}
+		if !s.RefreshQuotasAsync(refreshFiles) {
+			t.Fatal("expected RefreshQuotasAsync to report in-flight refresh")
+		}
+		waitForSignal(t, entered, "slow usageFetcher entry")
+
+		// Disabling via SetRuntime detaches the loop without blocking on RefreshQuotasAsync.
+		disableDone := make(chan struct{})
+		go func() {
+			s.SetRuntime(boolPtr(false), "", "", "", nil, nil, nil, false)
+			close(disableDone)
+		}()
+		waitForSignal(t, disableDone, "SetRuntime(false) while refresh is blocked")
+		if running, _, _ := schedulerLoopState(s); running {
+			t.Fatal("expected loop stopped after SetRuntime(false)")
+		}
+
+		// Pause must wait for the in-flight RefreshQuotasAsync and reject new ones.
+		pauseDone := make(chan struct{})
+		go func() {
+			s.Pause()
+			close(pauseDone)
+		}()
+		deadline := time.Now().Add(2 * time.Second)
+		for {
+			if _, paused, _ := schedulerLoopState(s); paused {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatal("timed out waiting for Pause to enter paused state")
+			}
+			time.Sleep(time.Millisecond)
+		}
+		assertNoSignal(t, pauseDone, 60*time.Millisecond, "Pause returning before slow refresh completes")
+		if s.RefreshQuotasAsync([]abi.HostAuthFileEntry{{AuthIndex: "slow-2", Provider: "codex"}}) {
+			t.Fatal("expected RefreshQuotasAsync to reject new work while paused")
+		}
+
+		closeGate()
+		waitForSignal(t, pauseDone, "Pause returning after slow refresh completes")
+	})
+
+	t.Run("concurrent transitions and refreshes have no race or overlapping loops", func(t *testing.T) {
+		cfgOn := DefaultConfig()
+		cfgOn.AutoWarmupEnabled = true
+		cfgOff := cfgOn
+		cfgOff.AutoWarmupEnabled = false
+
+		var inFlight, maxInFlight atomic.Int32
+		authClient := &countingAuthClient{
+			listFn: func() {
+				cur := inFlight.Add(1)
+				for {
+					prev := maxInFlight.Load()
+					if cur <= prev || maxInFlight.CompareAndSwap(prev, cur) {
+						break
+					}
+				}
+				time.Sleep(50 * time.Microsecond)
+				inFlight.Add(-1)
+			},
+		}
+		s := NewScheduler(cfgOn, authClient, nil, nil)
+		s.stagger = 0
+		s.usageFetcher = func(authIndex, userAgent, originator string, timeout time.Duration) (*WhamUsageSnapshot, error) {
+			return &WhamUsageSnapshot{Allowed: true}, nil
+		}
+		s.SetLogger(func(level, message string, fields map[string]any) {
+			_ = s.Status()
+		})
+		defer s.Stop()
+
+		s.ApplyConfig(cfgOn)
+
+		var wg sync.WaitGroup
+		var seq atomic.Int32
+		for w := 0; w < 2; w++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for i := 0; i < 40; i++ {
+					id := "r-" + strconv.Itoa(int(seq.Add(1)))
+					s.RefreshQuotasAsync([]abi.HostAuthFileEntry{{AuthIndex: id, Provider: "codex"}})
+					time.Sleep(150 * time.Microsecond)
+				}
+			}()
+		}
+		for w := 0; w < 2; w++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for i := 0; i < 40; i++ {
+					s.SetRuntime(boolPtr(false), "", "", "", nil, nil, nil, false)
+					s.SetRuntime(boolPtr(true), "", "", "", nil, nil, nil, false)
+				}
+			}()
+		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := 0; i < 30; i++ {
+				s.Pause()
+				s.Reconfigure(cfgOn)
+			}
+		}()
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := 0; i < 30; i++ {
+				s.Reconfigure(cfgOff)
+				s.Reconfigure(cfgOn)
+			}
+		}()
+		wg.Wait()
+
+		s.mu.Lock()
+		wantRunning := s.enabled && !s.paused && !s.stopped
+		gotRunning := s.cancel != nil
+		s.mu.Unlock()
+		if gotRunning != wantRunning {
+			t.Fatalf("loop state diverged after concurrent transitions: running=%v want=%v", gotRunning, wantRunning)
+		}
+		if got := maxInFlight.Load(); got > 1 {
+			t.Fatalf("expected non-overlapping runLoop scans (maxInFlight<=1), got %d", got)
+		}
+
+		// Stop concurrently with lifecycle calls and refreshes must not race or restart.
+		wg.Add(4)
+		go func() { defer wg.Done(); s.Stop() }()
+		go func() { defer wg.Done(); s.SetRuntime(boolPtr(true), "", "", "", nil, nil, nil, true) }()
+		go func() { defer wg.Done(); s.Reconfigure(cfgOn) }()
+		go func() {
+			defer wg.Done()
+			id := "r-" + strconv.Itoa(int(seq.Add(1)))
+			s.RefreshQuotasAsync([]abi.HostAuthFileEntry{{AuthIndex: id, Provider: "codex"}})
+		}()
+		wg.Wait()
+
+		if running, _, stopped := schedulerLoopState(s); running || !stopped {
+			t.Fatalf("expected permanently stopped loop after concurrent Stop, got running=%v stopped=%v", running, stopped)
 		}
 	})
 }

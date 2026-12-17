@@ -138,6 +138,35 @@ store:
 		}
 	})
 
+	t.Run("v8 persisted yaml fields", func(t *testing.T) {
+		for _, promptYAML := range []string{DefaultPrompt, `"` + DefaultPrompt + `"`} {
+			raw := []byte(strings.Join([]string{
+				"auto_warmup_enabled: false",
+				"auto_warmup_delay_seconds: 60",
+				"auto_warmup_jitter_seconds: 0",
+				"auto_warmup_scan_minutes: 15",
+				"default_reasoning_effort: auto",
+				"prompt: " + promptYAML,
+			}, "\n") + "\n")
+			cfg, err := ParseConfigYAML(raw)
+			if err != nil {
+				t.Fatalf("ParseConfigYAML failed for prompt %s: %v", promptYAML, err)
+			}
+			if cfg.AutoWarmupEnabled {
+				t.Fatal("expected AutoWarmupEnabled=false, got true")
+			}
+			if cfg.AutoWarmupDelaySeconds != 60 || cfg.AutoWarmupJitterSeconds != 0 || cfg.AutoWarmupScanMinutes != 15 {
+				t.Fatalf("unexpected auto warmup timing: delay=%d jitter=%d scan=%d", cfg.AutoWarmupDelaySeconds, cfg.AutoWarmupJitterSeconds, cfg.AutoWarmupScanMinutes)
+			}
+			if cfg.DefaultReasoningEffort != "auto" {
+				t.Fatalf("expected DefaultReasoningEffort=auto, got %q", cfg.DefaultReasoningEffort)
+			}
+			if cfg.Prompt != DefaultPrompt {
+				t.Fatalf("expected Prompt=%q, got %q", DefaultPrompt, cfg.Prompt)
+			}
+		}
+	})
+
 	t.Run("invalid endpoint", func(t *testing.T) {
 		if _, err := ParseConfigYAML([]byte("endpoint: /v1/unknown\n")); err == nil {
 			t.Fatal("expected error for unsupported endpoint")
@@ -184,8 +213,15 @@ func TestHandleResourceUI(t *testing.T) {
 	if ct := resp.Headers.Get("Content-Type"); !strings.Contains(ct, "text/html") {
 		t.Fatalf("expected text/html content-type, got %q", ct)
 	}
-	if !strings.Contains(string(resp.Body), "cpa-auth-warmup") {
+	body := string(resp.Body)
+	if !strings.Contains(body, "cpa-auth-warmup") {
 		t.Fatal("expected embedded index.html to contain cpa-auth-warmup")
+	}
+	if !strings.Contains(body, "/v8/management/config/plugins/configs/cpa-auth-warmup") {
+		t.Fatal("expected embedded index.html to contain v8 plugin config endpoint")
+	}
+	if strings.Contains(body, "/v0/management/plugins/cpa-auth-warmup/config") {
+		t.Fatal("expected embedded index.html not to contain legacy v0 plugin config endpoint")
 	}
 }
 

@@ -19,7 +19,7 @@ var embeddedCodexInstructions string
 
 const (
 	PluginID      = "cpa-auth-warmup"
-	PluginVersion = "0.4.2"
+	PluginVersion = "0.4.3"
 
 	DefaultModel                  = "gpt-6-luna"
 	DefaultReasoningEffort        = "low"
@@ -321,26 +321,35 @@ func (c Config) normalize() (Config, error) {
 	if c.TimeoutSeconds <= 0 {
 		c.TimeoutSeconds = DefaultTimeoutSeconds
 	}
-	if c.AutoWarmupDelaySeconds <= 0 {
-		c.AutoWarmupDelaySeconds = DefaultAutoWarmupDelaySeconds
-	} else if c.AutoWarmupDelaySeconds < MinAutoWarmupDelaySeconds {
-		c.AutoWarmupDelaySeconds = MinAutoWarmupDelaySeconds
-	} else if c.AutoWarmupDelaySeconds > MaxAutoWarmupDelaySeconds {
-		c.AutoWarmupDelaySeconds = MaxAutoWarmupDelaySeconds
-	}
-	if c.AutoWarmupJitterSeconds < MinAutoWarmupJitterSeconds {
-		c.AutoWarmupJitterSeconds = MinAutoWarmupJitterSeconds
-	} else if c.AutoWarmupJitterSeconds > MaxAutoWarmupJitterSeconds {
-		c.AutoWarmupJitterSeconds = MaxAutoWarmupJitterSeconds
-	}
-	if c.AutoWarmupScanMinutes <= 0 {
-		c.AutoWarmupScanMinutes = DefaultAutoWarmupScanMinutes
-	} else if c.AutoWarmupScanMinutes < MinAutoWarmupScanMinutes {
-		c.AutoWarmupScanMinutes = MinAutoWarmupScanMinutes
-	} else if c.AutoWarmupScanMinutes > MaxAutoWarmupScanMinutes {
-		c.AutoWarmupScanMinutes = MaxAutoWarmupScanMinutes
-	}
+	c.AutoWarmupDelaySeconds, c.AutoWarmupJitterSeconds, c.AutoWarmupScanMinutes = normalizeAutoWarmupTiming(
+		c.AutoWarmupDelaySeconds,
+		c.AutoWarmupJitterSeconds,
+		c.AutoWarmupScanMinutes,
+	)
 	return c, nil
+}
+
+func normalizeAutoWarmupTiming(delaySeconds, jitterSeconds, scanMinutes int) (int, int, int) {
+	if delaySeconds <= 0 {
+		delaySeconds = DefaultAutoWarmupDelaySeconds
+	} else if delaySeconds < MinAutoWarmupDelaySeconds {
+		delaySeconds = MinAutoWarmupDelaySeconds
+	} else if delaySeconds > MaxAutoWarmupDelaySeconds {
+		delaySeconds = MaxAutoWarmupDelaySeconds
+	}
+	if jitterSeconds < MinAutoWarmupJitterSeconds {
+		jitterSeconds = MinAutoWarmupJitterSeconds
+	} else if jitterSeconds > MaxAutoWarmupJitterSeconds {
+		jitterSeconds = MaxAutoWarmupJitterSeconds
+	}
+	if scanMinutes <= 0 {
+		scanMinutes = DefaultAutoWarmupScanMinutes
+	} else if scanMinutes < MinAutoWarmupScanMinutes {
+		scanMinutes = MinAutoWarmupScanMinutes
+	} else if scanMinutes > MaxAutoWarmupScanMinutes {
+		scanMinutes = MaxAutoWarmupScanMinutes
+	}
+	return delaySeconds, jitterSeconds, scanMinutes
 }
 
 func parseFlatYAML(input string, cfg *Config) error {

@@ -9,8 +9,8 @@ import (
 const (
 	// ABIVersion matches CLIProxyAPI pluginabi.ABIVersion.
 	ABIVersion uint32 = 1
-	// SchemaVersion matches CLIProxyAPI pluginabi.SchemaVersion (v6+ preserves raw JSON management responses, v7+ honors omit_body).
-	SchemaVersion uint32 = 13
+	// SchemaVersion matches CLIProxyAPI pluginabi.SchemaVersion (v6+ preserves raw JSON management responses, v7+ honors omit_body, v15 targets CLIProxyAPI v8.1.29+).
+	SchemaVersion uint32 = 15
 )
 
 // RPC method names matching github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginabi.
@@ -31,6 +31,7 @@ const (
 	MethodHostAuthModels           = "host.auth.models"
 	MethodHostHTTPDo               = "host.http.do"
 	MethodHostRoutingResetCooldown = "host.routing.reset_cooldown"
+	MethodHostLog                  = "host.log"
 )
 
 // Envelope is the top-level JSON wire wrapper exchanged across the C ABI.
@@ -241,4 +242,12 @@ type HostRoutingResetCooldownRequest struct {
 type HostRoutingResetCooldownResponse struct {
 	AuthIndex string   `json:"auth_index"`
 	Models    []string `json:"models,omitempty"`
+}
+
+// HostLogRequest is passed to host.log (lowercase snake_case wire keys matching pluginhost.rpcHostLogRequest).
+type HostLogRequest struct {
+	HostCallbackID string         `json:"host_callback_id,omitempty"`
+	Level          string         `json:"level,omitempty"`
+	Message        string         `json:"message,omitempty"`
+	Fields         map[string]any `json:"fields,omitempty"`
 }

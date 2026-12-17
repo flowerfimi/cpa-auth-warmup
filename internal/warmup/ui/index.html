@@ -1360,7 +1360,7 @@
           >
         </label>
 
-        <label id="auto-warmup-toggle" class="auto-toggle" for="auto-warmup-checkbox" title="在 Codex 5h 或周限额刷新后自动发送一次预热请求">
+        <label id="auto-warmup-toggle" class="auto-toggle" for="auto-warmup-checkbox" title="在 Codex 5h 或周限额刷新后自动发送一次预热请求（切换后同步写入 CPA 配置）">
           <input id="auto-warmup-checkbox" type="checkbox">
           <span class="switch-track" aria-hidden="true"></span>
           <span>自动预热</span>
@@ -1410,7 +1410,7 @@
 
           <button id="schedule-save-btn" class="btn btn-primary" type="button">保存并生效</button>
           <span id="schedule-status" class="schedule-status" aria-live="polite"></span>
-          <div class="schedule-helper">修改后立即生效并重算各卡片的「下次自动预热」时间；CPA 重启后将读取插件配置中的默认值。</div>
+          <div class="schedule-helper">修改后立即生效、重算各卡片的「下次自动预热」时间，并自动写入 CPA config.yaml（plugins.configs.cpa-auth-warmup），重启或热重载后保持生效。</div>
         </div>
       </div>
 
@@ -1474,6 +1474,7 @@
       const API_AUTHS = '/v0/management/plugins/cpa-auth-warmup/auths';
       const API_TRIGGER = '/v0/management/plugins/cpa-auth-warmup/trigger';
       const API_AUTO_WARMUP = '/v0/management/plugins/cpa-auth-warmup/auto-warmup';
+      const API_PLUGIN_CONFIG = '/v8/management/config/plugins/configs/cpa-auth-warmup';
 
       const STORAGE_MODEL_KEY = 'cpa_auth_warmup_model';
       const STORAGE_EFFORT_KEY = 'cpa_auth_warmup_reasoning_effort';
@@ -1513,6 +1514,7 @@
         selectedModel: 'gpt-6-luna',
         defaultReasoningEffort: 'low',
         prompt: '你好呀~',
+        configPrompt: '',
         auths: [],
         autoWarmup: {
           enabled: false,
@@ -2393,6 +2395,13 @@
         }
       }
 
+      function clearAutoRefreshTimer() {
+        if (state.autoRefreshTimer) {
+          clearTimeout(state.autoRefreshTimer);
+          state.autoRefreshTimer = null;
+        }
+      }
+
       function scheduleQuotaPoll() {
         clearQuotaPoll();
         if (!state.quotaRefreshing || state.quotaPollCount >= QUOTA_POLL_MAX_RETRIES) {
@@ -2758,6 +2767,7 @@
         const silent = Boolean(options && options.silent);
         clearQuotaPoll();
         if (!silent) {
+          clearAutoRefreshTimer();
           state.quotaPollCount = 0;
           state.loadingList = true;
           el.refreshBtn.disabled = true;
@@ -2811,9 +2821,14 @@
             }
           }
 
+          const configPrompt = (data && typeof data.prompt === 'string') ? data.prompt.trim() : '';
+          if (configPrompt) {
+            state.configPrompt = configPrompt;
+          }
+
           const serverPrompt =
             (data && data.auto_warmup && typeof data.auto_warmup.prompt === 'string' && data.auto_warmup.prompt.trim()) ||
-            (data && typeof data.prompt === 'string' && data.prompt.trim()) ||
+            configPrompt ||
             '';
           if (serverPrompt) {
             state.prompt = serverPrompt;
@@ -2974,9 +2989,74 @@
         }
       }
 
+      function appendChangedDefaults(patch, autoWarmup) {
+        if (!autoWarmup || typeof autoWarmup !== 'object') return;
+        const model = typeof autoWarmup.model === 'string' ? autoWarmup.model.trim() : '';
+        if (model && model !== state.defaultModel) {
+          patch.default_model = model;
+        }
+        const effort = normalizeEffort(autoWarmup.reasoning_effort);
+        if (effort && effort !== state.defaultReasoningEffort) {
+          patch.default_reasoning_effort = effort;
+        }
+        const prompt = typeof autoWarmup.prompt === 'string' ? autoWarmup.prompt.trim() : '';
+        if (state.configPrompt && prompt && prompt !== state.configPrompt) {
+          patch.prompt = prompt;
+        }
+      }
+
+      async function persistPluginConfig(patch) {
+        try {
+          const resp = await fetch(API_PLUGIN_CONFIG, {
+            method: 'PATCH',
+            headers: buildAuthHeaders({
+              'Content-Type': 'application/json',
+              Accept: 'application/json'
+            }),
+            body: JSON.stringify(patch)
+          });
+
+          const data = await parseJsonSafely(resp);
+
+          if (resp.status === 401 || resp.status === 403) {
+            setKeyDrawerOpen(true, '管理接口鉴权失败（HTTP ' + resp.status + '），请更新 Management Key 后重试。', true);
+            return { ok: false, status: resp.status, error: 'HTTP ' + resp.status };
+          }
+
+          if (!resp.ok) {
+            const rawDetail = data && (data.message || data.error || data._rawText);
+            const detail = rawDetail ? String(rawDetail).trim() : '';
+            const statusText = 'HTTP ' + resp.status;
+            const errMsg = detail
+              ? (detail.includes(String(resp.status)) ? detail : (statusText + ': ' + detail))
+              : statusText;
+            return { ok: false, status: resp.status, error: errMsg };
+          }
+
+          if (Object.prototype.hasOwnProperty.call(patch, 'default_model')) {
+            state.defaultModel = patch.default_model;
+          }
+          if (Object.prototype.hasOwnProperty.call(patch, 'default_reasoning_effort')) {
+            state.defaultReasoningEffort = patch.default_reasoning_effort;
+          }
+          if (Object.prototype.hasOwnProperty.call(patch, 'prompt')) {
+            state.configPrompt = patch.prompt;
+          }
+
+          return { ok: true, status: resp.status };
+        } catch (err) {
+          return {
+            ok: false,
+            status: 0,
+            error: (err && err.message) ? err.message : String(err)
+          };
+        }
+      }
+
       async function updateAutoWarmup(enabled, scanNow) {
         if (state.autoWarmupUpdating) return;
         state.autoWarmupUpdating = true;
+        clearAutoRefreshTimer();
         updateAutoWarmupToggle();
 
         const model = getSelectedModel();
@@ -3022,17 +3102,25 @@
             state.autoWarmup.prompt = prompt;
           }
 
-          showBanner('');
           renderAuthList();
 
-          if (state.autoRefreshTimer) {
-            clearTimeout(state.autoRefreshTimer);
-            state.autoRefreshTimer = null;
+          const configPatch = { auto_warmup_enabled: Boolean(state.autoWarmup.enabled) };
+          if (state.autoWarmup.enabled) {
+            appendChangedDefaults(configPatch, state.autoWarmup);
           }
+
+          const persistRes = await persistPluginConfig(configPatch);
+          if (!persistRes.ok) {
+            showBanner('自动预热已在当前运行态生效，但写入 CPA 配置失败（' + persistRes.error + '），重启 CPA 后将恢复为 config.yaml 中的值。');
+          } else {
+            showBanner('');
+          }
+
           if (scanNow) {
+            const silentRefresh = !persistRes.ok;
             state.autoRefreshTimer = setTimeout(() => {
               state.autoRefreshTimer = null;
-              loadAuths();
+              loadAuths(silentRefresh ? { silent: true } : undefined);
             }, 1500);
           }
         } catch (err) {
@@ -3070,6 +3158,7 @@
         }
 
         state.scheduleSaving = true;
+        clearAutoRefreshTimer();
         el.scheduleSaveBtn.disabled = true;
         setScheduleStatus('', false);
 
@@ -3114,6 +3203,9 @@
             state.autoWarmup.delay_seconds = delaySeconds;
             state.autoWarmup.jitter_seconds = jitterSeconds;
             state.autoWarmup.scan_minutes = scanMinutes;
+            state.autoWarmup.model = model;
+            state.autoWarmup.reasoning_effort = reasoningEffort;
+            state.autoWarmup.prompt = prompt;
           }
 
           el.delaySecondsInput.value = String(state.autoWarmup.delay_seconds);
@@ -3121,8 +3213,25 @@
           el.scanMinutesInput.value = String(state.autoWarmup.scan_minutes);
           updateAutoWarmupToggle();
           updateScheduleControls();
-          setScheduleStatus('已保存并生效', false);
-          loadAuths();
+
+          const configPatch = {
+            auto_warmup_delay_seconds: state.autoWarmup.delay_seconds,
+            auto_warmup_jitter_seconds: state.autoWarmup.jitter_seconds,
+            auto_warmup_scan_minutes: state.autoWarmup.scan_minutes
+          };
+          appendChangedDefaults(configPatch, state.autoWarmup);
+
+          const persistRes = await persistPluginConfig(configPatch);
+          clearAutoRefreshTimer();
+          if (persistRes.ok) {
+            setScheduleStatus('已保存至 CPA 配置并生效', false);
+            showBanner('');
+            loadAuths();
+          } else {
+            setScheduleStatus('当前运行态已生效，但写入 CPA 配置失败：' + persistRes.error, true);
+            showBanner('定时设置已在当前运行态生效，但写入 CPA 配置失败（' + persistRes.error + '），重启 CPA 后将恢复为 config.yaml 中的值。');
+            loadAuths({ silent: true });
+          }
         } catch (err) {
           setScheduleStatus('网络异常：' + (err && err.message ? err.message : String(err)), true);
         } finally {

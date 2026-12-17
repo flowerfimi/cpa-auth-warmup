@@ -72,6 +72,36 @@ type UsageFetcherFunc func(authIndex, userAgent, originator string, timeout time
 // TriggerFunc executes a single warmup request via Handler.Trigger.
 type TriggerFunc func(authIndex, model, reasoningEffort, prompt string) TriggerResponse
 
+// LoggerFunc emits structured lifecycle log entries (e.g. via CPA's host.log callback).
+type LoggerFunc func(level, message string, fields map[string]any)
+
+type schedulerSettings struct {
+	enabled         bool
+	model           string
+	reasoningEffort string
+	prompt          string
+	delaySeconds    int
+	jitterSeconds   int
+	scanMinutes     int
+}
+
+func extractSchedulerSettings(cfg Config) schedulerSettings {
+	delaySeconds, jitterSeconds, scanMinutes := normalizeAutoWarmupTiming(
+		cfg.AutoWarmupDelaySeconds,
+		cfg.AutoWarmupJitterSeconds,
+		cfg.AutoWarmupScanMinutes,
+	)
+	return schedulerSettings{
+		enabled:         cfg.AutoWarmupEnabled,
+		model:           firstNonEmpty(cfg.DefaultModel, DefaultModel),
+		reasoningEffort: strings.ToLower(firstNonEmpty(cfg.DefaultReasoningEffort, DefaultReasoningEffort)),
+		prompt:          firstNonEmpty(cfg.Prompt, DefaultPrompt),
+		delaySeconds:    delaySeconds,
+		jitterSeconds:   jitterSeconds,
+		scanMinutes:     scanMinutes,
+	}
+}
+
 type accountScheduleState struct {
 	notOAuth              bool
 	hasQuota              bool
@@ -111,6 +141,7 @@ type accountScheduleState struct {
 type Scheduler struct {
 	mu                sync.Mutex
 	cfg               Config
+	lastConfig        schedulerSettings
 	enabled           bool
 	model             string
 	reasoningEffort   string
@@ -126,16 +157,21 @@ type Scheduler struct {
 	usageFetcher      UsageFetcherFunc
 	tokenFPFn         func(authIndex string) string
 	triggerFn         TriggerFunc
+	logger            LoggerFunc
 	now               func() time.Time
 	randDur           func(min, max time.Duration) time.Duration
 	stagger           time.Duration
 	triggerStaggerMin time.Duration
 	triggerStaggerMax time.Duration
 
-	cancel  context.CancelFunc
-	wakeup  chan struct{}
-	wg      sync.WaitGroup
-	stopped bool
+	cancel       context.CancelFunc
+	loopDone     chan struct{}
+	wakeup       chan struct{}
+	refreshCount int
+	refreshDone  chan struct{}
+	wg           sync.WaitGroup
+	paused       bool
+	stopped      bool
 }
 
 // NewScheduler creates a Scheduler wired to authClient, usageClient, and triggerFn.
@@ -150,15 +186,17 @@ func NewScheduler(cfg Config, authClient HostAuthClient, usageClient HostUsageCl
 			return TokenFingerprint(usageClient, authIndex)
 		}
 	}
+	settings := extractSchedulerSettings(cfg)
 	return &Scheduler{
 		cfg:               cfg,
-		enabled:           cfg.AutoWarmupEnabled,
-		model:             cfg.DefaultModel,
-		reasoningEffort:   cfg.DefaultReasoningEffort,
-		prompt:            firstNonEmpty(cfg.Prompt, DefaultPrompt),
-		delaySeconds:      cfg.AutoWarmupDelaySeconds,
-		jitterSeconds:     cfg.AutoWarmupJitterSeconds,
-		scanInterval:      time.Duration(cfg.AutoWarmupScanMinutes) * time.Minute,
+		lastConfig:        settings,
+		enabled:           settings.enabled,
+		model:             settings.model,
+		reasoningEffort:   settings.reasoningEffort,
+		prompt:            settings.prompt,
+		delaySeconds:      settings.delaySeconds,
+		jitterSeconds:     settings.jitterSeconds,
+		scanInterval:      time.Duration(settings.scanMinutes) * time.Minute,
 		states:            make(map[string]*accountScheduleState),
 		refreshing:        make(map[string]bool),
 		quotaSem:          make(chan struct{}, maxConcurrentQuotaFetches),
@@ -175,54 +213,192 @@ func NewScheduler(cfg Config, authClient HostAuthClient, usageClient HostUsageCl
 	}
 }
 
-// ApplyConfig applies plugin.register / plugin.reconfigure settings and starts or stops the worker loop.
-func (s *Scheduler) ApplyConfig(cfg Config) {
+// SetLogger installs an optional structured logger for scheduler lifecycle events.
+func (s *Scheduler) SetLogger(fn LoggerFunc) {
+	if s == nil {
+		return
+	}
 	s.mu.Lock()
+	s.logger = fn
+	s.mu.Unlock()
+}
+
+func (s *Scheduler) logInfo(event string, fields map[string]any) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	fn := s.logger
+	s.mu.Unlock()
+	if fn == nil {
+		return
+	}
+	out := make(map[string]any, len(fields)+1)
+	out["event"] = event
+	for k, v := range fields {
+		out[k] = v
+	}
+	fn("info", "auto-warmup scheduler "+event, out)
+}
+
+// ApplyConfig applies plugin.register settings and starts or stops the worker loop.
+func (s *Scheduler) ApplyConfig(cfg Config) {
+	s.applyConfig(cfg, false)
+}
+
+// Reconfigure applies only fields changed relative to the last applied config,
+// preserving runtime overrides for unchanged fields and resuming if paused by quiesce.
+func (s *Scheduler) Reconfigure(cfg Config) {
+	s.applyConfig(cfg, true)
+}
+
+func (s *Scheduler) applyConfig(cfg Config, reconfigure bool) {
+	next := extractSchedulerSettings(cfg)
+	nextScanInterval := time.Duration(next.scanMinutes) * time.Minute
+
+	s.mu.Lock()
+	prev := s.lastConfig
+	wasPaused := s.paused
+
+	effectiveChanged := false
+	timingChanged := false
+	jitterChanged := false
+
+	if !reconfigure {
+		if s.jitterSeconds != next.jitterSeconds {
+			jitterChanged = true
+			timingChanged = true
+		}
+		if s.delaySeconds != next.delaySeconds {
+			timingChanged = true
+		}
+		s.enabled = next.enabled
+		s.model = next.model
+		s.reasoningEffort = next.reasoningEffort
+		s.prompt = next.prompt
+		s.delaySeconds = next.delaySeconds
+		s.jitterSeconds = next.jitterSeconds
+		s.scanInterval = nextScanInterval
+	} else {
+		if next.enabled != prev.enabled && s.enabled != next.enabled {
+			s.enabled = next.enabled
+			effectiveChanged = true
+		}
+		if next.model != prev.model && s.model != next.model {
+			s.model = next.model
+			effectiveChanged = true
+		}
+		if next.reasoningEffort != prev.reasoningEffort && s.reasoningEffort != next.reasoningEffort {
+			s.reasoningEffort = next.reasoningEffort
+			effectiveChanged = true
+		}
+		if next.prompt != prev.prompt && s.prompt != next.prompt {
+			s.prompt = next.prompt
+			effectiveChanged = true
+		}
+		if next.delaySeconds != prev.delaySeconds && s.delaySeconds != next.delaySeconds {
+			s.delaySeconds = next.delaySeconds
+			timingChanged = true
+			effectiveChanged = true
+		}
+		if next.jitterSeconds != prev.jitterSeconds && s.jitterSeconds != next.jitterSeconds {
+			s.jitterSeconds = next.jitterSeconds
+			jitterChanged = true
+			timingChanged = true
+			effectiveChanged = true
+		}
+		if next.scanMinutes != prev.scanMinutes && s.scanInterval != nextScanInterval {
+			s.scanInterval = nextScanInterval
+			timingChanged = true
+			effectiveChanged = true
+		}
+	}
+
+	if jitterChanged {
+		s.rerollJitterLocked()
+	}
+	if timingChanged {
+		s.recomputeNextWarmupsLocked(time.Duration(s.delaySeconds) * time.Second)
+	}
+
 	s.cfg = cfg
-	s.enabled = cfg.AutoWarmupEnabled
-	s.model = firstNonEmpty(cfg.DefaultModel, DefaultModel)
-	s.reasoningEffort = firstNonEmpty(cfg.DefaultReasoningEffort, DefaultReasoningEffort)
-	s.prompt = firstNonEmpty(cfg.Prompt, DefaultPrompt)
-	s.delaySeconds = cfg.AutoWarmupDelaySeconds
-	if s.delaySeconds < MinAutoWarmupDelaySeconds {
-		s.delaySeconds = DefaultAutoWarmupDelaySeconds
+	s.lastConfig = next
+	s.paused = false
+
+	enabled := s.enabled
+	model := s.model
+	delaySeconds := s.delaySeconds
+	jitterSeconds := s.jitterSeconds
+	scanMinutes := int(s.scanInterval / time.Minute)
+	stopped := s.stopped
+	shouldRun := s.enabled && !s.stopped && !s.paused
+	var (
+		startCtx context.Context
+		prevDone chan struct{}
+		loopDone chan struct{}
+		started  bool
+	)
+	if shouldRun {
+		startCtx, prevDone, loopDone, started = s.startLoopLocked()
+		if !started && (!reconfigure || effectiveChanged) {
+			s.signalWakeup()
+		}
+	} else {
+		loopDone, _ = s.detachLoopLocked()
 	}
-	s.jitterSeconds = cfg.AutoWarmupJitterSeconds
-	if s.jitterSeconds < MinAutoWarmupJitterSeconds {
-		s.jitterSeconds = MinAutoWarmupJitterSeconds
-	} else if s.jitterSeconds > MaxAutoWarmupJitterSeconds {
-		s.jitterSeconds = MaxAutoWarmupJitterSeconds
-	}
-	scanMinutes := cfg.AutoWarmupScanMinutes
-	if scanMinutes < MinAutoWarmupScanMinutes {
-		scanMinutes = DefaultAutoWarmupScanMinutes
-	}
-	s.scanInterval = time.Duration(scanMinutes) * time.Minute
-	shouldRun := s.enabled && !s.stopped
 	s.mu.Unlock()
 
+	eventName := "register"
+	if reconfigure {
+		eventName = "reconfigure"
+	}
+
 	if shouldRun {
-		s.ensureStarted()
-		s.signalWakeup()
+		if started {
+			go s.runLoop(startCtx, prevDone, loopDone)
+		}
+		if !reconfigure || effectiveChanged || (wasPaused && started) {
+			s.logInfo(eventName, map[string]any{
+				"enabled":        enabled,
+				"delay_seconds":  delaySeconds,
+				"jitter_seconds": jitterSeconds,
+				"scan_minutes":   scanMinutes,
+				"model":          model,
+				"restarted":      wasPaused && started,
+			})
+		}
 	} else {
-		s.stopLoopOnly()
+		if loopDone != nil {
+			<-loopDone
+		}
+		if !reconfigure || effectiveChanged {
+			s.logInfo(eventName, map[string]any{
+				"enabled": enabled,
+				"stopped": stopped,
+			})
+		}
 	}
 }
 
 // SetRuntime updates runtime auto-warmup settings from POST /auto-warmup.
 func (s *Scheduler) SetRuntime(enabled *bool, model, reasoningEffort, prompt string, delaySeconds *int, jitterSeconds *int, scanMinutes *int, scanNow bool) AutoWarmupStatus {
 	s.mu.Lock()
-	if enabled != nil {
+	changed := false
+	if enabled != nil && s.enabled != *enabled {
 		s.enabled = *enabled
+		changed = true
 	}
-	if m := strings.TrimSpace(model); m != "" {
+	if m := strings.TrimSpace(model); m != "" && s.model != m {
 		s.model = m
+		changed = true
 	}
-	if eff := strings.ToLower(strings.TrimSpace(reasoningEffort)); eff != "" {
+	if eff := strings.ToLower(strings.TrimSpace(reasoningEffort)); eff != "" && s.reasoningEffort != eff {
 		s.reasoningEffort = eff
+		changed = true
 	}
-	if p := strings.TrimSpace(prompt); p != "" {
+	if p := strings.TrimSpace(prompt); p != "" && s.prompt != p {
 		s.prompt = p
+		changed = true
 	}
 	timingChanged := false
 	if delaySeconds != nil {
@@ -232,8 +408,11 @@ func (s *Scheduler) SetRuntime(enabled *bool, model, reasoningEffort, prompt str
 		} else if d > MaxAutoWarmupDelaySeconds {
 			d = MaxAutoWarmupDelaySeconds
 		}
-		s.delaySeconds = d
-		timingChanged = true
+		if s.delaySeconds != d {
+			s.delaySeconds = d
+			timingChanged = true
+			changed = true
+		}
 	}
 	if jitterSeconds != nil {
 		j := *jitterSeconds
@@ -242,21 +421,15 @@ func (s *Scheduler) SetRuntime(enabled *bool, model, reasoningEffort, prompt str
 		} else if j > MaxAutoWarmupJitterSeconds {
 			j = MaxAutoWarmupJitterSeconds
 		}
-		s.jitterSeconds = j
-		for _, st := range s.states {
-			st.jitterOffset = s.rollJitterLocked()
-			st.jitterRolled = true
+		if s.jitterSeconds != j {
+			s.jitterSeconds = j
+			s.rerollJitterLocked()
+			timingChanged = true
+			changed = true
 		}
-		timingChanged = true
 	}
 	if timingChanged {
-		baseDelay := time.Duration(s.delaySeconds) * time.Second
-		for _, st := range s.states {
-			if st.hasQuota && !st.authRevoked {
-				s.ensureJitterLocked(st)
-				st.nextAutoWarmupAt = computeNextFromState(st, baseDelay+st.jitterOffset)
-			}
-		}
+		s.recomputeNextWarmupsLocked(time.Duration(s.delaySeconds) * time.Second)
 	}
 	if scanMinutes != nil {
 		m := *scanMinutes
@@ -265,22 +438,66 @@ func (s *Scheduler) SetRuntime(enabled *bool, model, reasoningEffort, prompt str
 		} else if m > MaxAutoWarmupScanMinutes {
 			m = MaxAutoWarmupScanMinutes
 		}
-		s.scanInterval = time.Duration(m) * time.Minute
-		timingChanged = true
+		nextScan := time.Duration(m) * time.Minute
+		if s.scanInterval != nextScan {
+			s.scanInterval = nextScan
+			timingChanged = true
+			changed = true
+		}
 	}
-	shouldRun := s.enabled && !s.stopped
+	shouldRun := s.enabled && !s.stopped && !s.paused
+	paused := s.paused
+	stopped := s.stopped
 	status := s.statusLocked()
-	s.mu.Unlock()
-
+	var (
+		startCtx context.Context
+		prevDone chan struct{}
+		loopDone chan struct{}
+		started  bool
+	)
 	if shouldRun {
-		s.ensureStarted()
-		if scanNow || timingChanged || (enabled != nil && *enabled) {
+		startCtx, prevDone, loopDone, started = s.startLoopLocked()
+		if !started && (scanNow || timingChanged || (enabled != nil && *enabled)) {
 			s.signalWakeup()
 		}
 	} else {
-		s.stopLoopOnly()
+		loopDone, _ = s.detachLoopLocked()
+	}
+	s.mu.Unlock()
+
+	if started {
+		go s.runLoop(startCtx, prevDone, loopDone)
+	} else if !shouldRun && loopDone != nil {
+		<-loopDone
+	}
+	if changed {
+		s.logInfo("runtime", map[string]any{
+			"enabled":        status.Enabled,
+			"delay_seconds":  status.DelaySeconds,
+			"jitter_seconds": status.JitterSeconds,
+			"scan_minutes":   status.ScanMinutes,
+			"model":          status.Model,
+			"paused":         paused,
+			"stopped":        stopped,
+		})
 	}
 	return status
+}
+
+func (s *Scheduler) rerollJitterLocked() {
+	for _, st := range s.states {
+		st.jitterOffset = s.rollJitterLocked()
+		st.jitterRolled = true
+	}
+}
+
+func (s *Scheduler) recomputeNextWarmupsLocked(baseDelay time.Duration) {
+	for _, st := range s.states {
+		if st.hasQuota && !st.authRevoked {
+			s.ensureJitterLocked(st)
+			st.nextAutoWarmupAt = computeNextFromState(st, baseDelay+st.jitterOffset)
+		}
+	}
 }
 
 // Status returns the current AutoWarmupStatus snapshot.
@@ -439,7 +656,7 @@ func (s *Scheduler) RefreshQuotasAsync(auths []abi.HostAuthFileEntry) bool {
 	now := s.now()
 
 	s.mu.Lock()
-	if s.stopped {
+	if s.stopped || s.paused {
 		s.mu.Unlock()
 		return false
 	}
@@ -474,6 +691,10 @@ func (s *Scheduler) RefreshQuotasAsync(auths []abi.HostAuthFileEntry) bool {
 			continue
 		}
 		s.refreshing[idx] = true
+		if s.refreshCount == 0 {
+			s.refreshDone = make(chan struct{})
+		}
+		s.refreshCount++
 		s.wg.Add(1)
 		toFetch = append(toFetch, idx)
 	}
@@ -487,6 +708,11 @@ func (s *Scheduler) RefreshQuotasAsync(auths []abi.HostAuthFileEntry) bool {
 			defer func() {
 				s.mu.Lock()
 				delete(s.refreshing, authIdx)
+				s.refreshCount--
+				if s.refreshCount == 0 && s.refreshDone != nil {
+					close(s.refreshDone)
+					s.refreshDone = nil
+				}
 				s.mu.Unlock()
 			}()
 
@@ -494,7 +720,7 @@ func (s *Scheduler) RefreshQuotasAsync(auths []abi.HostAuthFileEntry) bool {
 			defer func() { <-s.quotaSem }()
 
 			s.mu.Lock()
-			stopped := s.stopped
+			stopped := s.stopped || s.paused
 			s.mu.Unlock()
 			if stopped {
 				return
@@ -551,47 +777,79 @@ func (s *Scheduler) EnsureFreshQuotas(auths []abi.HostAuthFileEntry) {
 	}
 }
 
-// Stop permanently halts the background goroutine (idempotent; called on plugin.quiesce / plugin.shutdown / cliproxyPluginShutdown).
+// Pause temporarily halts the background loop and drains in-flight async quota refreshes
+// (called on plugin.quiesce) without setting stopped, allowing a subsequent Reconfigure to resume.
+func (s *Scheduler) Pause() {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	if s.stopped {
+		s.mu.Unlock()
+		return
+	}
+	wasPaused := s.paused
+	s.paused = true
+	loopDone, wasRunning := s.detachLoopLocked()
+	refreshDone := s.refreshDone
+	s.mu.Unlock()
+
+	if loopDone != nil {
+		<-loopDone
+	}
+	if refreshDone != nil {
+		<-refreshDone
+	}
+	if !wasPaused || wasRunning {
+		s.logInfo("pause", map[string]any{
+			"was_running": wasRunning,
+		})
+	}
+}
+
+// Stop permanently halts all background goroutines (idempotent; called on plugin.shutdown / cliproxyPluginShutdown).
 func (s *Scheduler) Stop() {
 	if s == nil {
 		return
 	}
 	s.mu.Lock()
+	alreadyStopped := s.stopped
 	s.stopped = true
-	cancel := s.cancel
-	s.cancel = nil
+	_, wasRunning := s.detachLoopLocked()
 	s.mu.Unlock()
 
-	if cancel != nil {
-		cancel()
-	}
 	s.wg.Wait()
+	if !alreadyStopped {
+		s.logInfo("stop", map[string]any{
+			"was_running": wasRunning,
+		})
+	}
 }
 
-func (s *Scheduler) stopLoopOnly() {
-	s.mu.Lock()
+func (s *Scheduler) detachLoopLocked() (done chan struct{}, wasRunning bool) {
+	if s.cancel == nil {
+		return s.loopDone, false
+	}
 	cancel := s.cancel
 	s.cancel = nil
-	s.mu.Unlock()
-
-	if cancel != nil {
-		cancel()
-	}
-	s.wg.Wait()
+	cancel()
+	return s.loopDone, true
 }
 
-func (s *Scheduler) ensureStarted() {
-	s.mu.Lock()
-	if s.cancel != nil || s.stopped {
-		s.mu.Unlock()
-		return
+func (s *Scheduler) startLoopLocked() (ctx context.Context, prevDone, done chan struct{}, started bool) {
+	if s.cancel != nil || s.stopped || s.paused {
+		return nil, nil, nil, false
 	}
-	ctx, cancel := context.WithCancel(context.Background())
-	s.cancel = cancel
+	select {
+	case <-s.wakeup:
+	default:
+	}
+	prevDone = s.loopDone
+	done = make(chan struct{})
+	ctx, s.cancel = context.WithCancel(context.Background())
+	s.loopDone = done
 	s.wg.Add(1)
-	s.mu.Unlock()
-
-	go s.runLoop(ctx)
+	return ctx, prevDone, done, true
 }
 
 func (s *Scheduler) signalWakeup() {
@@ -601,9 +859,13 @@ func (s *Scheduler) signalWakeup() {
 	}
 }
 
-func (s *Scheduler) runLoop(ctx context.Context) {
+func (s *Scheduler) runLoop(ctx context.Context, prevDone, done chan struct{}) {
 	defer s.wg.Done()
+	defer close(done)
 
+	if prevDone != nil {
+		<-prevDone
+	}
 	for {
 		if ctx.Err() != nil {
 			return
