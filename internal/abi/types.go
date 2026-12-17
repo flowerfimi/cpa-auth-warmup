@@ -167,18 +167,24 @@ type RequestInterceptResponse struct {
 
 // HostAuthFileEntry matches CLIProxyAPI pluginapi.HostAuthFileEntry.
 type HostAuthFileEntry struct {
-	ID            string `json:"id,omitempty"`
-	AuthIndex     string `json:"auth_index,omitempty"`
-	Name          string `json:"name"`
-	Type          string `json:"type,omitempty"`
-	Provider      string `json:"provider,omitempty"`
-	Label         string `json:"label,omitempty"`
-	Status        string `json:"status,omitempty"`
-	StatusMessage string `json:"status_message,omitempty"`
+	ID             string `json:"id,omitempty"`
+	AuthIndex      string `json:"auth_index,omitempty"`
+	Name           string `json:"name"`
+	Type           string `json:"type,omitempty"`
+	Provider       string `json:"provider,omitempty"`
+	Label          string `json:"label,omitempty"`
+	Status         string `json:"status,omitempty"`
+	StatusMessage  string `json:"status_message,omitempty"`
 	Disabled       bool   `json:"disabled,omitempty"`
 	Unavailable    bool   `json:"unavailable,omitempty"`
+	ModTime        string `json:"modtime,omitempty"`
+	UpdatedAt      string `json:"updated_at,omitempty"`
+	LastRefresh    string `json:"last_refresh,omitempty"`
 	NextRetryAfter string `json:"next_retry_after,omitempty"`
 	Email          string `json:"email,omitempty"`
+	AccountType    string `json:"account_type,omitempty"`
+	Account        string `json:"account,omitempty"`
+	Note           string `json:"note,omitempty"`
 }
 
 // HostAuthListResponse is returned by host.auth.list.

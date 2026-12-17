@@ -124,19 +124,23 @@ func (s *WhamUsageSnapshot) NeedsWarmup(now time.Time) bool {
 	return !s.WindowActive(now)
 }
 
-// ParseNextRetryAfter parses a HostAuthFileEntry's next_retry_after timestamp.
-func ParseNextRetryAfter(f abi.HostAuthFileEntry) (time.Time, bool) {
-	raw := strings.TrimSpace(f.NextRetryAfter)
-	if raw == "" {
+func parseRFC3339Time(raw string) (time.Time, bool) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
 		return time.Time{}, false
 	}
-	if t, err := time.Parse(time.RFC3339Nano, raw); err == nil {
+	if t, err := time.Parse(time.RFC3339Nano, s); err == nil {
 		return t, true
 	}
-	if t, err := time.Parse(time.RFC3339, raw); err == nil {
+	if t, err := time.Parse(time.RFC3339, s); err == nil {
 		return t, true
 	}
 	return time.Time{}, false
+}
+
+// ParseNextRetryAfter parses a HostAuthFileEntry's next_retry_after timestamp.
+func ParseNextRetryAfter(f abi.HostAuthFileEntry) (time.Time, bool) {
+	return parseRFC3339Time(f.NextRetryAfter)
 }
 
 // IsEffectivelyUnavailable reports whether an auth entry is currently in an active cooldown.
@@ -182,9 +186,17 @@ type codexAuthFileJSON struct {
 	Type        string `json:"type"`
 	AccessToken string `json:"access_token"`
 	AccountID   string `json:"account_id"`
+	PlanType    string `json:"plan_type"`
 	IDToken     string `json:"id_token"`
 	ProxyURL    string `json:"proxy_url"`
 	ProxyURLAlt string `json:"proxy-url"`
+}
+
+// AuthIdentity holds local, non-secret identity metadata extracted via host.auth.get.
+type AuthIdentity struct {
+	TokenFP   string
+	AccountID string
+	PlanType  string
 }
 
 // IsAuthRevokedError reports whether an HTTP status or error message indicates an invalidated/revoked OAuth token.
@@ -207,26 +219,29 @@ func IsRateLimitError(statusCode int, errText string) bool {
 	return strings.Contains(strings.ToLower(errText), "usage_limit_reached")
 }
 
-// TokenFingerprint returns a local SHA-256 hex prefix of the auth file's OAuth access_token
-// using only host.auth.get (zero outbound HTTP calls) so re-login can be detected cleanly.
-func TokenFingerprint(host HostUsageClient, authIndex string) string {
+// ReadAuthIdentity returns a local SHA-256 prefix of access_token along with account_id
+// and plan_type using only host.auth.get (zero outbound HTTP calls, no raw token exposure).
+func ReadAuthIdentity(host HostUsageClient, authIndex string) AuthIdentity {
 	if host == nil || strings.TrimSpace(authIndex) == "" {
-		return ""
+		return AuthIdentity{}
 	}
 	authResp, err := host.GetAuthFile(authIndex)
 	if err != nil || len(authResp.JSON) == 0 {
-		return ""
+		return AuthIdentity{}
 	}
 	var creds codexAuthFileJSON
 	if err := json.Unmarshal(authResp.JSON, &creds); err != nil {
-		return ""
+		return AuthIdentity{}
 	}
-	tok := strings.TrimSpace(creds.AccessToken)
-	if tok == "" {
-		return ""
+	var id AuthIdentity
+	if tok := strings.TrimSpace(creds.AccessToken); tok != "" {
+		sum := sha256.Sum256([]byte(tok))
+		id.TokenFP = hex.EncodeToString(sum[:8])
 	}
-	sum := sha256.Sum256([]byte(tok))
-	return hex.EncodeToString(sum[:8])
+	jwtAccountID, jwtPlanType := extractAuthClaimsFromJWT(creds.IDToken)
+	id.AccountID = firstNonEmpty(creds.AccountID, jwtAccountID)
+	id.PlanType = strings.ToLower(firstNonEmpty(creds.PlanType, jwtPlanType))
+	return id
 }
 
 // FetchCodexUsage fetches the Codex 5h & weekly usage snapshot for authIndex.
@@ -255,7 +270,7 @@ func FetchCodexUsage(host HostUsageClient, authIndex, userAgent, originator stri
 
 	accountID := strings.TrimSpace(creds.AccountID)
 	if accountID == "" {
-		accountID = extractAccountIDFromJWT(creds.IDToken)
+		accountID, _ = extractAuthClaimsFromJWT(creds.IDToken)
 	}
 
 	headers := map[string][]string{
@@ -376,25 +391,33 @@ func parseWhamUsageJSON(raw []byte) (*WhamUsageSnapshot, error) {
 	return rawSnap, nil
 }
 
-func extractAccountIDFromJWT(idToken string) string {
+func extractAuthClaimsFromJWT(idToken string) (accountID, planType string) {
 	parts := strings.Split(strings.TrimSpace(idToken), ".")
 	if len(parts) < 2 {
-		return ""
+		return "", ""
 	}
 	decoded, err := base64.RawURLEncoding.DecodeString(parts[1])
 	if err != nil {
-		return ""
+		return "", ""
 	}
 	var claims map[string]any
 	if err := json.Unmarshal(decoded, &claims); err != nil {
-		return ""
+		return "", ""
 	}
 	authObj, ok := claims["https://api.openai.com/auth"].(map[string]any)
 	if !ok {
-		return ""
+		return "", ""
 	}
 	if id, ok := authObj["chatgpt_account_id"].(string); ok {
-		return strings.TrimSpace(id)
+		accountID = strings.TrimSpace(id)
 	}
-	return ""
+	if plan, ok := authObj["chatgpt_plan_type"].(string); ok {
+		planType = strings.TrimSpace(plan)
+	}
+	if planType == "" {
+		if plan, ok := authObj["plan_type"].(string); ok {
+			planType = strings.TrimSpace(plan)
+		}
+	}
+	return accountID, planType
 }

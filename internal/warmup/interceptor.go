@@ -32,10 +32,19 @@ const (
 	DecisionBlockFailover
 )
 
+// NonceOutcome summarizes routing decisions recorded for a warmup nonce before completion.
+type NonceOutcome struct {
+	Matched         bool
+	BlockedFailover bool
+	SkipCount       int
+}
+
 type nonceEntry struct {
 	targetAuthIndex string
 	expiresAt       time.Time
 	matched         bool
+	blockedFailover bool
+	skipCount       int
 	requestID       string
 }
 
@@ -97,6 +106,7 @@ func (s *NonceStore) Evaluate(nonce, targetAuthIndex, selectedAuthIndex, request
 	if requestID != "" {
 		if matchedNonce, ok := s.matchedByReqID[requestID]; ok {
 			if entry, exists := s.entries[matchedNonce]; exists && now.Before(entry.expiresAt) {
+				entry.blockedFailover = true
 				return DecisionBlockFailover
 			}
 			delete(s.matchedByReqID, requestID)
@@ -121,6 +131,7 @@ func (s *NonceStore) Evaluate(nonce, targetAuthIndex, selectedAuthIndex, request
 
 	// Once the target credential has been allowed, block any subsequent retry/failover attempt.
 	if entry.matched {
+		entry.blockedFailover = true
 		return DecisionBlockFailover
 	}
 
@@ -133,7 +144,30 @@ func (s *NonceStore) Evaluate(nonce, targetAuthIndex, selectedAuthIndex, request
 		return DecisionAllowTarget
 	}
 
+	entry.skipCount++
 	return DecisionSkipCredential
+}
+
+// Consume atomically returns the recorded outcome for nonce and removes the nonce
+// along with any tracked requestID mapping. Subsequent Delete calls are no-ops.
+func (s *NonceStore) Consume(nonce string) NonceOutcome {
+	if nonce == "" {
+		return NonceOutcome{}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	entry, ok := s.entries[nonce]
+	if !ok {
+		return NonceOutcome{}
+	}
+	outcome := NonceOutcome{
+		Matched:         entry.matched,
+		BlockedFailover: entry.blockedFailover,
+		SkipCount:       entry.skipCount,
+	}
+	s.deleteLocked(nonce)
+	return outcome
 }
 
 // Delete removes a nonce and any tracked requestID mapping.

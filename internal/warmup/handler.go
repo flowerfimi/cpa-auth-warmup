@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	_ "embed"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -46,17 +47,20 @@ type HostAuthClient interface {
 
 // AuthItem matches the REST contract shared with the frontend UI.
 type AuthItem struct {
-	AuthIndex      string       `json:"auth_index"`
-	Name           string       `json:"name"`
-	Provider       string       `json:"provider"`
-	Email          string       `json:"email"`
-	Status         string       `json:"status"`
-	Disabled       bool         `json:"disabled"`
-	Unavailable    bool         `json:"unavailable,omitempty"`
-	StatusMessage  string       `json:"status_message,omitempty"`
-	NextRetryAfter string       `json:"next_retry_after,omitempty"`
-	Models         []string     `json:"models"`
-	Quota          *QuotaStatus `json:"quota,omitempty"`
+	AuthIndex         string       `json:"auth_index"`
+	Name              string       `json:"name"`
+	Provider          string       `json:"provider"`
+	Email             string       `json:"email"`
+	Status            string       `json:"status"`
+	Disabled          bool         `json:"disabled"`
+	Unavailable       bool         `json:"unavailable,omitempty"`
+	UnavailableReason string       `json:"unavailable_reason,omitempty"`
+	StatusMessage     string       `json:"status_message,omitempty"`
+	NextRetryAfter    string       `json:"next_retry_after,omitempty"`
+	ModTime           string       `json:"modtime,omitempty"`
+	Note              string       `json:"note,omitempty"`
+	Models            []string     `json:"models"`
+	Quota             *QuotaStatus `json:"quota,omitempty"`
 }
 
 // AuthsResponse is returned by GET /v0/management/plugins/cpa-auth-warmup/auths.
@@ -106,7 +110,10 @@ type TriggerResponse struct {
 	Prompt       string `json:"prompt,omitempty"`
 	ReplyPreview string `json:"reply_preview"`
 	Error        string `json:"error"`
+	ErrorCode    string `json:"error_code,omitempty"`
+	ErrorHint    string `json:"error_hint,omitempty"`
 	ErrorDetail  string `json:"error_detail,omitempty"`
+	Intercepted  bool   `json:"intercepted,omitempty"`
 }
 
 // Handler serves the embedded management UI and REST endpoints for cpa-auth-warmup.
@@ -201,7 +208,7 @@ func (h *Handler) HandleManagement(req abi.ManagementRequest) abi.ManagementResp
 	case method == http.MethodGet && (path == resourceIndexFull || path == resourceIndexRelative || path == resourceBaseFull || path == "/"):
 		return h.handleResourceUI()
 	case method == http.MethodGet && (path == routeAuthsFull || path == routeAuthsRelative):
-		return h.handleListAuths()
+		return h.handleListAuths(isTruthyQueryParam(req.Query.Get("force")))
 	case method == http.MethodPost && (path == routeTriggerFull || path == routeTriggerRelative):
 		return h.handleTrigger(req.Body)
 	case method == http.MethodPost && (path == routeAutoWarmupFull || path == routeAutoWarmupRelative):
@@ -224,7 +231,12 @@ func (h *Handler) handleResourceUI() abi.ManagementResponse {
 	}
 }
 
-func (h *Handler) handleListAuths() abi.ManagementResponse {
+func isTruthyQueryParam(raw string) bool {
+	v := strings.TrimSpace(raw)
+	return v == "1" || strings.EqualFold(v, "true")
+}
+
+func (h *Handler) handleListAuths(force bool) abi.ManagementResponse {
 	if h.host == nil {
 		return jsonResponse(http.StatusInternalServerError, map[string]string{
 			"error": "host auth client is not initialized",
@@ -262,7 +274,8 @@ func (h *Handler) handleListAuths() abi.ManagementResponse {
 	sched := h.getScheduler()
 	quotaRefreshing := false
 	if sched != nil {
-		quotaRefreshing = sched.RefreshQuotasAsync(codexFiles)
+		sched.PruneRemoved(codexFiles)
+		quotaRefreshing = sched.RefreshQuotasAsync(codexFiles, force)
 	}
 
 	now := time.Now()
@@ -308,18 +321,26 @@ func (h *Handler) handleListAuths() abi.ManagementResponse {
 			models = []string{}
 		}
 
+		unavailableReason := ""
+		if (effUnavailable || f.Disabled) && strings.TrimSpace(f.StatusMessage) != "" {
+			unavailableReason = formatUnavailableReason(f)
+		}
+
 		auths = append(auths, AuthItem{
-			AuthIndex:      authIndex,
-			Name:           name,
-			Provider:       provider,
-			Email:          strings.TrimSpace(f.Email),
-			Status:         status,
-			Disabled:       f.Disabled,
-			Unavailable:    effUnavailable,
-			StatusMessage:  strings.TrimSpace(f.StatusMessage),
-			NextRetryAfter: nextRetryAfter,
-			Models:         models,
-			Quota:          quota,
+			AuthIndex:         authIndex,
+			Name:              name,
+			Provider:          provider,
+			Email:             strings.TrimSpace(f.Email),
+			Status:            status,
+			Disabled:          f.Disabled,
+			Unavailable:       effUnavailable,
+			UnavailableReason: unavailableReason,
+			StatusMessage:     strings.TrimSpace(f.StatusMessage),
+			NextRetryAfter:    nextRetryAfter,
+			ModTime:           strings.TrimSpace(f.ModTime),
+			Note:              strings.TrimSpace(f.Note),
+			Models:            models,
+			Quota:             quota,
 		})
 	}
 
@@ -412,6 +433,8 @@ func (h *Handler) handleTrigger(body []byte) abi.ManagementResponse {
 			OK:         false,
 			StatusCode: http.StatusBadRequest,
 			Error:      fmt.Sprintf("请求 JSON 解析失败: %v", err),
+			ErrorCode:  ErrCodeInvalidRequest,
+			ErrorHint:  "请确认请求体为合法 JSON 格式，并包含 auth_index 字段。",
 		})
 	}
 
@@ -421,15 +444,20 @@ func (h *Handler) handleTrigger(body []byte) abi.ManagementResponse {
 			OK:         false,
 			StatusCode: http.StatusBadRequest,
 			Error:      "auth_index 不能为空",
+			ErrorCode:  ErrCodeInvalidRequest,
+			ErrorHint:  "请在请求体中提供有效的 auth_index。",
 		})
 	}
 
-	result := h.Trigger(authIndex, req.Model, req.ReasoningEffort, req.Prompt)
+	result, retryAfter := h.triggerWithOptions(authIndex, req.Model, req.ReasoningEffort, req.Prompt, true)
 	if sched := h.getScheduler(); sched != nil {
-		if result.OK {
+		switch {
+		case result.OK:
 			sched.RecordOptimisticWarmupSuccess(authIndex, time.Now())
-		} else if IsAuthRevokedError(result.StatusCode, result.Error) || IsAuthRevokedError(result.StatusCode, result.ErrorDetail) {
+		case isTriggerAuthRevoked(result):
 			sched.RecordAuthRevoked(authIndex, firstNonEmpty(result.ErrorDetail, result.Error))
+		case !result.Intercepted && isTriggerRateLimit(result):
+			sched.RecordRateLimit(authIndex, result.ErrorDetail, retryAfter)
 		}
 	}
 	return jsonResponse(http.StatusOK, result)
@@ -438,6 +466,11 @@ func (h *Handler) handleTrigger(body []byte) abi.ManagementResponse {
 // Trigger executes a single targeted warmup request through CPA's standard API and interceptor.
 // Shared by both manual POST /trigger and the post-5h-reset auto-warmup scheduler.
 func (h *Handler) Trigger(authIndex, model, reasoningEffort, prompt string) TriggerResponse {
+	resp, _ := h.triggerWithOptions(authIndex, model, reasoningEffort, prompt, false)
+	return resp
+}
+
+func (h *Handler) triggerWithOptions(authIndex, model, reasoningEffort, prompt string, probeOnUnavailable bool) (TriggerResponse, string) {
 	cfg := h.Config()
 	authIndex = strings.TrimSpace(authIndex)
 	model = strings.TrimSpace(model)
@@ -447,32 +480,80 @@ func (h *Handler) Trigger(authIndex, model, reasoningEffort, prompt string) Trig
 	resolvedPrompt := PickRandomPrompt(firstNonEmpty(prompt, cfg.Prompt, DefaultPrompt))
 	resolvedInstructions := firstNonEmpty(cfg.Instructions, DefaultInstructions())
 
-	if targetAuth := h.findAuthByIndex(authIndex); targetAuth != nil {
+	diagResp := func(statusCode int, durationMs int64, d WarmupDiagnostic) TriggerResponse {
+		return TriggerResponse{
+			OK:          false,
+			StatusCode:  statusCode,
+			DurationMs:  durationMs,
+			Model:       model,
+			AuthIndex:   authIndex,
+			Prompt:      resolvedPrompt,
+			Error:       d.Summary,
+			ErrorCode:   d.Code,
+			ErrorHint:   d.Hint,
+			ErrorDetail: d.Detail,
+			Intercepted: d.Intercepted,
+		}
+	}
+
+	now := time.Now()
+	sched := h.getScheduler()
+	targetAuth, found, listed := h.lookupAuthByIndex(authIndex)
+	if listed && !found {
+		return diagResp(http.StatusNotFound, 0, formatNotFoundDiagnostic(authIndex)), ""
+	}
+
+	retryAfter := ""
+	if found && targetAuth != nil {
+		retryAfter = strings.TrimSpace(targetAuth.NextRetryAfter)
 		if targetAuth.Disabled {
-			return TriggerResponse{
-				OK:         false,
-				StatusCode: http.StatusConflict,
-				Model:      model,
-				AuthIndex:  authIndex,
-				Prompt:     resolvedPrompt,
-				Error:      "auth disabled",
-			}
+			return diagResp(http.StatusConflict, 0, formatDisabledDiagnostic(targetAuth)), retryAfter
 		}
-		effUnavailable := IsEffectivelyUnavailable(*targetAuth, time.Now())
-		if effUnavailable {
-			if sched := h.getScheduler(); sched != nil && quotaShowsAvailable(sched.QuotaFor(authIndex)) {
-				effUnavailable = false
-			}
+		effUnavailable := IsEffectivelyUnavailable(*targetAuth, now)
+		var quota *QuotaStatus
+		if sched != nil {
+			quota = sched.QuotaFor(authIndex)
+		}
+		if effUnavailable && quotaShowsAvailable(quota) {
+			effUnavailable = false
 		}
 		if effUnavailable {
-			return TriggerResponse{
-				OK:          false,
-				StatusCode:  http.StatusServiceUnavailable,
-				Model:       model,
-				AuthIndex:   authIndex,
-				Prompt:      resolvedPrompt,
-				Error:       formatAuthUnavailableError(targetAuth),
-				ErrorDetail: truncateRunes(targetAuth.StatusMessage, maxDetailRunes),
+			var probeErr error
+			if probeOnUnavailable && sched != nil {
+				quota, probeErr = sched.RefreshQuotaSync(authIndex)
+				now = time.Now()
+				if probeErr == nil && quotaShowsAvailable(quota) {
+					effUnavailable = false
+				} else if probeErr != nil {
+					var httpErr *UsageHTTPError
+					probeStatus := 0
+					if errors.As(probeErr, &httpErr) {
+						probeStatus = httpErr.StatusCode
+					}
+					if IsAuthRevokedError(probeStatus, probeErr.Error()) {
+						sched.RecordAuthRevoked(authIndex, probeErr.Error())
+						summary, hint, detail := classifyUsageError(probeErr)
+						codeStatus := probeStatus
+						if codeStatus != http.StatusUnauthorized && codeStatus != http.StatusForbidden {
+							codeStatus = http.StatusUnauthorized
+						}
+						return diagResp(codeStatus, 0, WarmupDiagnostic{
+							Code:        ErrCodeTokenRevoked,
+							Summary:     summary,
+							Hint:        hint,
+							Detail:      detail,
+							Intercepted: true,
+						}), ""
+					}
+				}
+			}
+			if effUnavailable {
+				if retryAfter == "" {
+					if resetAt := parseParsedError(targetAuth.StatusMessage).resolveResetTime(now); !resetAt.IsZero() {
+						retryAfter = resetAt.Format(time.RFC3339)
+					}
+				}
+				return diagResp(http.StatusServiceUnavailable, 0, formatUnavailableDiagnostic(targetAuth, quota, probeErr, now)), retryAfter
 			}
 		}
 		// Clear CPA's stale in-memory cooldown so CPA's router selects this credential cleanly.
@@ -483,53 +564,41 @@ func (h *Handler) Trigger(authIndex, model, reasoningEffort, prompt string) Trig
 
 	nonce, err := h.store.Issue(authIndex, cfg.Timeout()+15*time.Second)
 	if err != nil {
-		return TriggerResponse{
-			OK:         false,
-			StatusCode: http.StatusInternalServerError,
-			Model:      model,
-			AuthIndex:  authIndex,
-			Prompt:     resolvedPrompt,
-			Error:      fmt.Sprintf("生成一次性校验凭证失败: %v", err),
-		}
+		return diagResp(http.StatusInternalServerError, 0, WarmupDiagnostic{
+			Code:    ErrCodeInternalError,
+			Summary: fmt.Sprintf("生成一次性校验凭证失败: %v", err),
+			Hint:    "请稍后重试；若持续出现，请检查 CPA 与插件日志。",
+		}), retryAfter
 	}
 	defer h.store.Delete(nonce)
 
 	sessionID, err := generateUUIDv4()
 	if err != nil {
-		return TriggerResponse{
-			OK:         false,
-			StatusCode: http.StatusInternalServerError,
-			Model:      model,
-			AuthIndex:  authIndex,
-			Prompt:     resolvedPrompt,
-			Error:      fmt.Sprintf("生成会话 ID 失败: %v", err),
-		}
+		return diagResp(http.StatusInternalServerError, 0, WarmupDiagnostic{
+			Code:    ErrCodeInternalError,
+			Summary: fmt.Sprintf("生成会话 ID 失败: %v", err),
+			Hint:    "请稍后重试；若持续出现，请检查 CPA 与插件日志。",
+		}), retryAfter
 	}
 
 	resolvedEffort := resolveReasoningEffort(reasoningEffort, cfg.DefaultReasoningEffort)
 	payload, err := buildWarmupPayload(cfg.Endpoint, model, resolvedEffort, resolvedPrompt, resolvedInstructions, sessionID)
 	if err != nil {
-		return TriggerResponse{
-			OK:         false,
-			StatusCode: http.StatusInternalServerError,
-			Model:      model,
-			AuthIndex:  authIndex,
-			Prompt:     resolvedPrompt,
-			Error:      fmt.Sprintf("构造预热请求体失败: %v", err),
-		}
+		return diagResp(http.StatusInternalServerError, 0, WarmupDiagnostic{
+			Code:    ErrCodeInternalError,
+			Summary: fmt.Sprintf("构造预热请求体失败: %v", err),
+			Hint:    "请检查提示词、模型及自定义 instructions 配置后重试。",
+		}), retryAfter
 	}
 
 	targetURL := cfg.CPABaseURL + cfg.Endpoint
 	httpReq, err := http.NewRequest(http.MethodPost, targetURL, bytes.NewReader(payload))
 	if err != nil {
-		return TriggerResponse{
-			OK:         false,
-			StatusCode: http.StatusInternalServerError,
-			Model:      model,
-			AuthIndex:  authIndex,
-			Prompt:     resolvedPrompt,
-			Error:      fmt.Sprintf("构造 HTTP 请求失败: %v", err),
-		}
+		return diagResp(http.StatusInternalServerError, 0, WarmupDiagnostic{
+			Code:    ErrCodeInternalError,
+			Summary: fmt.Sprintf("构造 HTTP 请求失败: %v", err),
+			Hint:    "请检查 cpa_base_url 与 endpoint 配置格式。",
+		}), retryAfter
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
 	if cfg.Endpoint == EndpointChatComplete {
@@ -551,43 +620,13 @@ func (h *Handler) Trigger(authIndex, model, reasoningEffort, prompt string) Trig
 	resp, err := client.Do(httpReq)
 	durationMs := time.Since(start).Milliseconds()
 	if err != nil {
-		fullErr := fmt.Sprintf("回环请求 CPA 失败: %v", err)
-		summary := truncateRunes(fullErr, maxErrorSummaryRunes)
-		detail := ""
-		if utf8.RuneCountInString(fullErr) > maxErrorSummaryRunes {
-			detail = truncateRunes(fullErr, maxDetailRunes)
-		}
-		return TriggerResponse{
-			OK:          false,
-			StatusCode:  0,
-			DurationMs:  durationMs,
-			Model:       model,
-			AuthIndex:   authIndex,
-			Prompt:      resolvedPrompt,
-			Error:       summary,
-			ErrorDetail: detail,
-		}
+		return diagResp(0, durationMs, classifyNetworkError(err, targetURL, cfg.TimeoutSeconds)), retryAfter
 	}
 	defer resp.Body.Close()
 
 	respBody, readErr := io.ReadAll(io.LimitReader(resp.Body, maxWarmupResponseBytes))
 	if readErr != nil {
-		fullErr := fmt.Sprintf("读取响应内容失败: %v", readErr)
-		summary := truncateRunes(fullErr, maxErrorSummaryRunes)
-		detail := ""
-		if utf8.RuneCountInString(fullErr) > maxErrorSummaryRunes {
-			detail = truncateRunes(fullErr, maxDetailRunes)
-		}
-		return TriggerResponse{
-			OK:          false,
-			StatusCode:  resp.StatusCode,
-			DurationMs:  durationMs,
-			Model:       model,
-			AuthIndex:   authIndex,
-			Prompt:      resolvedPrompt,
-			Error:       summary,
-			ErrorDetail: detail,
-		}
+		return diagResp(resp.StatusCode, durationMs, classifyNetworkError(readErr, targetURL, cfg.TimeoutSeconds)), retryAfter
 	}
 
 	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
@@ -599,143 +638,38 @@ func (h *Handler) Trigger(authIndex, model, reasoningEffort, prompt string) Trig
 			AuthIndex:    authIndex,
 			Prompt:       resolvedPrompt,
 			ReplyPreview: extractReplyPreview(respBody, maxReplyPreviewRunes),
-		}
+		}, ""
 	}
 
-	errMsg := extractErrorMessage(resp.StatusCode, respBody)
-	rawRespDetail := truncateRunes(string(bytes.TrimSpace(respBody)), maxDetailRunes)
-	errorDetail := rawRespDetail
-
-	if resp.StatusCode == http.StatusBadGateway || resp.StatusCode == http.StatusServiceUnavailable {
-		var statusMsg, nextRetry, primaryReset, secondaryReset string
-		var primaryPct, secondaryPct int
-		if targetAuth := h.findAuthByIndex(authIndex); targetAuth != nil {
-			statusMsg = targetAuth.StatusMessage
-			nextRetry = targetAuth.NextRetryAfter
-		}
-		if sched := h.getScheduler(); sched != nil {
-			if q := sched.QuotaFor(authIndex); q != nil {
-				primaryPct = q.PrimaryUsedPercent
-				primaryReset = q.PrimaryResetAt
-				secondaryPct = q.SecondaryUsedPercent
-				secondaryReset = q.SecondaryResetAt
-			}
-		}
-		if strings.TrimSpace(statusMsg) != "" {
-			errorDetail = truncateRunes(statusMsg, maxDetailRunes)
-		}
-		quotaReset := primaryReset
-		if secondaryPct >= 100 && secondaryReset != "" {
-			quotaReset = secondaryReset
-		}
-		if summary := summarizeUpstreamError(statusMsg, nextRetry, primaryPct >= 100 || secondaryPct >= 100, quotaReset); summary != "" {
-			errMsg = summary
-		} else if resp.StatusCode == http.StatusBadGateway {
-			errMsg = "upstream failed (failover blocked)"
-		}
+	outcome := h.store.Consume(nonce)
+	latestAuth := targetAuth
+	if refreshed, ok, _ := h.lookupAuthByIndex(authIndex); ok && refreshed != nil {
+		latestAuth = refreshed
+		retryAfter = strings.TrimSpace(refreshed.NextRetryAfter)
 	}
-
-	return TriggerResponse{
-		OK:          false,
-		StatusCode:  resp.StatusCode,
-		DurationMs:  durationMs,
-		Model:       model,
-		AuthIndex:   authIndex,
-		Prompt:      resolvedPrompt,
-		Error:       errMsg,
-		ErrorDetail: errorDetail,
+	var latestQuota *QuotaStatus
+	if sched != nil {
+		latestQuota = sched.QuotaFor(authIndex)
 	}
+	d := classifyTriggerFailure(resp.StatusCode, string(respBody), outcome, latestAuth, latestQuota, model, time.Now())
+	return diagResp(resp.StatusCode, durationMs, d), retryAfter
 }
 
-func (h *Handler) findAuthByIndex(authIndex string) *abi.HostAuthFileEntry {
+func (h *Handler) lookupAuthByIndex(authIndex string) (entry *abi.HostAuthFileEntry, found bool, listed bool) {
 	if h.host == nil || authIndex == "" {
-		return nil
+		return nil, false, false
 	}
 	files, err := h.host.ListAuthFiles()
 	if err != nil {
-		return nil
+		return nil, false, false
 	}
 	for i := range files {
 		if strings.TrimSpace(files[i].AuthIndex) == authIndex || (strings.TrimSpace(files[i].AuthIndex) == "" && strings.TrimSpace(files[i].ID) == authIndex) {
-			entry := files[i]
-			return &entry
+			matched := files[i]
+			return &matched, true, true
 		}
 	}
-	return nil
-}
-
-func formatAuthUnavailableError(entry *abi.HostAuthFileEntry) string {
-	raw := strings.TrimSpace(entry.StatusMessage)
-	errType, errMsg := parseErrorStatusMessage(raw)
-	reset := formatShortResetTime(entry.NextRetryAfter)
-
-	if isUsageLimitReached(errType, raw) {
-		if reset != "" {
-			return "usage_limit_reached (resets " + reset + ")"
-		}
-		return "usage_limit_reached"
-	}
-
-	reason := firstNonEmpty(errMsg, errType)
-	if reason != "" {
-		shortReason := truncateRunes(reason, 80)
-		if reset != "" {
-			return "auth unavailable (resets " + reset + "): " + shortReason
-		}
-		return "auth unavailable: " + shortReason
-	}
-	if reset != "" {
-		return "auth unavailable (resets " + reset + ")"
-	}
-	return "auth unavailable"
-}
-
-func summarizeUpstreamError(statusMessage, nextRetryAfter string, quotaExhausted bool, quotaResetAt string) string {
-	raw := strings.TrimSpace(statusMessage)
-	errType, errMsg := parseErrorStatusMessage(raw)
-
-	if quotaExhausted || isUsageLimitReached(errType, raw) {
-		reset := formatShortResetTime(firstNonEmpty(nextRetryAfter, quotaResetAt))
-		if reset != "" {
-			return "usage_limit_reached (resets " + reset + ")"
-		}
-		return "usage_limit_reached"
-	}
-
-	reason := firstNonEmpty(errMsg, errType)
-	if reason == "" {
-		return ""
-	}
-	shortReason := truncateRunes(reason, 80)
-	if reset := formatShortResetTime(nextRetryAfter); reset != "" {
-		return "upstream failed (resets " + reset + "): " + shortReason
-	}
-	return "upstream failed: " + shortReason
-}
-
-func parseErrorStatusMessage(raw string) (errType, errMsg string) {
-	if raw == "" {
-		return "", ""
-	}
-	var parsed struct {
-		Error struct {
-			Type    string `json:"type"`
-			Code    string `json:"code"`
-			Message string `json:"message"`
-		} `json:"error"`
-		Type    string `json:"type"`
-		Message string `json:"message"`
-	}
-	if err := json.Unmarshal([]byte(raw), &parsed); err == nil {
-		return firstNonEmpty(parsed.Error.Type, parsed.Error.Code, parsed.Type),
-			firstNonEmpty(parsed.Error.Message, parsed.Message)
-	}
-	return "", raw
-}
-
-func isUsageLimitReached(errType, raw string) bool {
-	return strings.EqualFold(errType, "usage_limit_reached") ||
-		strings.Contains(strings.ToLower(raw), "usage_limit_reached")
+	return nil, false, true
 }
 
 func quotaShowsAvailable(q *QuotaStatus) bool {
@@ -752,20 +686,6 @@ func quotaShowsAvailable(q *QuotaStatus) bool {
 		return false
 	}
 	return true
-}
-
-func formatShortResetTime(raw string) string {
-	s := strings.TrimSpace(raw)
-	if s == "" {
-		return ""
-	}
-	if t, err := time.Parse(time.RFC3339Nano, s); err == nil {
-		return t.Format("01-02 15:04")
-	}
-	if t, err := time.Parse(time.RFC3339, s); err == nil {
-		return t.Format("01-02 15:04")
-	}
-	return truncateRunes(s, 20)
 }
 
 func (h *Handler) getHTTPClient(cfg Config) *http.Client {
@@ -989,30 +909,6 @@ func extractJSONReplyPreview(body []byte, maxRunes int) string {
 	}
 
 	return ""
-}
-
-func extractErrorMessage(statusCode int, body []byte) string {
-	trimmed := bytes.TrimSpace(body)
-	if len(trimmed) == 0 {
-		return fmt.Sprintf("HTTP %d", statusCode)
-	}
-
-	var parsed struct {
-		Error struct {
-			Message string `json:"message"`
-		} `json:"error"`
-		Message string `json:"message"`
-	}
-	if err := json.Unmarshal(trimmed, &parsed); err == nil {
-		if msg := strings.TrimSpace(parsed.Error.Message); msg != "" {
-			return truncateRunes(msg, maxErrorSummaryRunes)
-		}
-		if msg := strings.TrimSpace(parsed.Message); msg != "" {
-			return truncateRunes(msg, maxErrorSummaryRunes)
-		}
-	}
-
-	return truncateRunes(string(trimmed), maxErrorSummaryRunes)
 }
 
 func truncateRunes(s string, maxRunes int) string {

@@ -6,8 +6,10 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"regexp"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -223,6 +225,11 @@ func TestHandleResourceUI(t *testing.T) {
 	if strings.Contains(body, "/v0/management/plugins/cpa-auth-warmup/config") {
 		t.Fatal("expected embedded index.html not to contain legacy v0 plugin config endpoint")
 	}
+	for _, marker := range []string{"force=1", "未发送（本地拦截）", "立即巡检", "status-note-box", "账号已禁用"} {
+		if !strings.Contains(body, marker) {
+			t.Fatalf("expected embedded index.html to contain marker %q", marker)
+		}
+	}
 }
 
 func TestHandleListAuths(t *testing.T) {
@@ -367,7 +374,12 @@ func TestHandleTriggerResponsesLoopbackAndInterceptor(t *testing.T) {
 	cfg.CPABaseURL = server.URL
 	cfg.APIKey = "test-cpa-key"
 
-	h := NewHandler(cfg, store, stubHostAuthClient{})
+	h := NewHandler(cfg, store, stubHostAuthClient{
+		files: []abi.HostAuthFileEntry{
+			{AuthIndex: "auth-1", Provider: "codex"},
+			{AuthIndex: "auth-2", Provider: "codex"},
+		},
+	})
 	h.SetHTTPClient(server.Client())
 
 	resp := h.HandleManagement(abi.ManagementRequest{
@@ -485,7 +497,9 @@ func TestHandleTriggerUniqueSessionIDAndSSEDeltaPreview(t *testing.T) {
 
 	cfg := DefaultConfig()
 	cfg.CPABaseURL = server.URL
-	h := NewHandler(cfg, NewNonceStore(), stubHostAuthClient{})
+	h := NewHandler(cfg, NewNonceStore(), stubHostAuthClient{
+		files: []abi.HostAuthFileEntry{{AuthIndex: "auth-1", Provider: "codex"}},
+	})
 	h.SetHTTPClient(server.Client())
 
 	for i := 0; i < 2; i++ {
@@ -535,7 +549,9 @@ func TestHandleTriggerReasoningEffortOptions(t *testing.T) {
 
 		cfg := DefaultConfig()
 		cfg.CPABaseURL = server.URL
-		h := NewHandler(cfg, NewNonceStore(), stubHostAuthClient{})
+		h := NewHandler(cfg, NewNonceStore(), stubHostAuthClient{
+			files: []abi.HostAuthFileEntry{{AuthIndex: "a1", Provider: "codex"}},
+		})
 		h.SetHTTPClient(server.Client())
 
 		cases := []struct {
@@ -587,7 +603,9 @@ func TestHandleTriggerReasoningEffortOptions(t *testing.T) {
 		cfg := DefaultConfig()
 		cfg.CPABaseURL = server.URL
 		cfg.Endpoint = EndpointChatComplete
-		h := NewHandler(cfg, NewNonceStore(), stubHostAuthClient{})
+		h := NewHandler(cfg, NewNonceStore(), stubHostAuthClient{
+			files: []abi.HostAuthFileEntry{{AuthIndex: "a1", Provider: "codex"}},
+		})
 		h.SetHTTPClient(server.Client())
 
 		h.HandleManagement(abi.ManagementRequest{
@@ -635,7 +653,9 @@ func TestHandleTriggerReasoningEffortOptions(t *testing.T) {
 
 		cfg := DefaultConfig()
 		cfg.CPABaseURL = server.URL
-		h := NewHandler(cfg, NewNonceStore(), stubHostAuthClient{})
+		h := NewHandler(cfg, NewNonceStore(), stubHostAuthClient{
+			files: []abi.HostAuthFileEntry{{AuthIndex: "a1", Provider: "codex"}},
+		})
 		h.SetHTTPClient(server.Client())
 
 		h.HandleManagement(abi.ManagementRequest{
@@ -703,7 +723,9 @@ func TestHandleTriggerChatCompletions(t *testing.T) {
 	cfg.CPABaseURL = server.URL
 	cfg.Endpoint = EndpointChatComplete
 
-	h := NewHandler(cfg, store, stubHostAuthClient{})
+	h := NewHandler(cfg, store, stubHostAuthClient{
+		files: []abi.HostAuthFileEntry{{AuthIndex: "auth-9", Provider: "codex"}},
+	})
 	h.SetHTTPClient(server.Client())
 
 	resp := h.HandleManagement(abi.ManagementRequest{
@@ -725,7 +747,13 @@ func TestHandleTriggerChatCompletions(t *testing.T) {
 
 func TestHandleTriggerUpstreamErrorAndNonceCleanup(t *testing.T) {
 	store := NewNonceStore()
+	ic := NewInterceptor(store)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ic.HandleAfterAuth(abi.RequestInterceptRequest{
+			RequestID: "req-skip",
+			Headers:   r.Header.Clone(),
+			Metadata:  map[string]any{"selected_auth_index": "auth-other"},
+		})
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusServiceUnavailable)
 		_, _ = w.Write([]byte(`{"error":{"message":"target auth_index not reached"}}`))
@@ -734,7 +762,9 @@ func TestHandleTriggerUpstreamErrorAndNonceCleanup(t *testing.T) {
 
 	cfg := DefaultConfig()
 	cfg.CPABaseURL = server.URL
-	h := NewHandler(cfg, store, stubHostAuthClient{})
+	h := NewHandler(cfg, store, stubHostAuthClient{
+		files: []abi.HostAuthFileEntry{{AuthIndex: "auth-missing", Provider: "codex"}},
+	})
 	h.SetHTTPClient(server.Client())
 
 	resp := h.HandleManagement(abi.ManagementRequest{
@@ -749,8 +779,11 @@ func TestHandleTriggerUpstreamErrorAndNonceCleanup(t *testing.T) {
 	if err := json.Unmarshal(resp.Body, &out); err != nil {
 		t.Fatalf("unmarshal failed: %v", err)
 	}
-	if out.OK || out.StatusCode != http.StatusServiceUnavailable || out.Error != "target auth_index not reached" {
+	if out.OK || out.StatusCode != http.StatusServiceUnavailable || out.ErrorCode != ErrCodeTargetNotReached || out.Intercepted || out.ErrorHint == "" {
 		t.Fatalf("unexpected failure payload: %+v", out)
+	}
+	if !strings.Contains(out.ErrorDetail, "target auth_index not reached") {
+		t.Fatalf("expected raw body in ErrorDetail, got %q", out.ErrorDetail)
 	}
 	if store.Len() != 0 {
 		t.Fatalf("nonce must be deleted even on upstream failure, got %d", store.Len())
@@ -768,6 +801,11 @@ func TestHandleTriggerValidationAndNotFound(t *testing.T) {
 	if badJSON.StatusCode != http.StatusBadRequest {
 		t.Fatalf("expected 400 for invalid JSON, got %d", badJSON.StatusCode)
 	}
+	var badOut TriggerResponse
+	_ = json.Unmarshal(badJSON.Body, &badOut)
+	if badOut.ErrorCode != ErrCodeInvalidRequest {
+		t.Fatalf("expected invalid_request for invalid JSON, got %+v", badOut)
+	}
 
 	emptyAuth := h.HandleManagement(abi.ManagementRequest{
 		Method: http.MethodPost,
@@ -776,6 +814,11 @@ func TestHandleTriggerValidationAndNotFound(t *testing.T) {
 	})
 	if emptyAuth.StatusCode != http.StatusBadRequest {
 		t.Fatalf("expected 400 for empty auth_index, got %d", emptyAuth.StatusCode)
+	}
+	var emptyOut TriggerResponse
+	_ = json.Unmarshal(emptyAuth.Body, &emptyOut)
+	if emptyOut.ErrorCode != ErrCodeInvalidRequest {
+		t.Fatalf("expected invalid_request for empty auth_index, got %+v", emptyOut)
 	}
 
 	notFound := h.HandleManagement(abi.ManagementRequest{
@@ -830,9 +873,14 @@ func TestHandleTriggerUnavailableAndDisabledAuth(t *testing.T) {
 	if coolOut.OK || coolOut.StatusCode != http.StatusServiceUnavailable {
 		t.Fatalf("expected ok=false status=503, got %+v", coolOut)
 	}
-	expectedErr := "usage_limit_reached (resets " + expectedShort + ")"
-	if coolOut.Error != expectedErr {
-		t.Fatalf("expected concise English quota-exhausted error %q, got %q", expectedErr, coolOut.Error)
+	if coolOut.ErrorCode != ErrCodeUsageLimitReached || !coolOut.Intercepted || coolOut.ErrorHint == "" {
+		t.Fatalf("expected intercepted usage_limit_reached diagnostic with hint, got %+v", coolOut)
+	}
+	if !strings.Contains(coolOut.Error, expectedShort) || !strings.Contains(coolOut.Error, "限额") {
+		t.Fatalf("expected Chinese quota-exhausted summary containing %q, got %q", expectedShort, coolOut.Error)
+	}
+	if !strings.Contains(coolOut.ErrorDetail, "usage_limit_reached") {
+		t.Fatalf("expected status_message preserved in ErrorDetail, got %q", coolOut.ErrorDetail)
 	}
 
 	// Disabled target returns clear conflict error without loopback.
@@ -845,8 +893,11 @@ func TestHandleTriggerUnavailableAndDisabledAuth(t *testing.T) {
 	if err := json.Unmarshal(disResp.Body, &disOut); err != nil {
 		t.Fatalf("unmarshal failed: %v", err)
 	}
-	if disOut.OK || disOut.StatusCode != http.StatusConflict || disOut.Error != "auth disabled" {
-		t.Fatalf("expected disabled conflict error, got %+v", disOut)
+	if disOut.OK || disOut.StatusCode != http.StatusConflict || disOut.ErrorCode != ErrCodeAuthDisabled || !disOut.Intercepted || disOut.ErrorHint == "" {
+		t.Fatalf("expected intercepted disabled conflict diagnostic, got %+v", disOut)
+	}
+	if !strings.Contains(disOut.Error, "禁用") || !strings.Contains(disOut.ErrorDetail, "auth-disabled") {
+		t.Fatalf("unexpected disabled summary/detail: %+v", disOut)
 	}
 }
 
@@ -875,7 +926,18 @@ func TestHandleTriggerFailoverBlockedSummarizesUpstreamReason(t *testing.T) {
 		},
 	}
 
+	store := NewNonceStore()
+	ic := NewInterceptor(store)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ic.HandleAfterAuth(abi.RequestInterceptRequest{
+			RequestID: "req-fb",
+			Headers:   r.Header.Clone(),
+			Metadata:  map[string]any{"selected_auth_index": "auth-1"},
+		})
+		ic.HandleAfterAuth(abi.RequestInterceptRequest{
+			RequestID: "req-fb",
+			Metadata:  map[string]any{"selected_auth_index": "auth-2"},
+		})
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusBadGateway)
 		_, _ = w.Write([]byte(`{"error":{"message":"upstream failed (failover blocked)"}}`))
@@ -884,7 +946,7 @@ func TestHandleTriggerFailoverBlockedSummarizesUpstreamReason(t *testing.T) {
 
 	cfg := DefaultConfig()
 	cfg.CPABaseURL = server.URL
-	h := NewHandler(cfg, NewNonceStore(), dynamicHost)
+	h := NewHandler(cfg, store, dynamicHost)
 	h.SetHTTPClient(server.Client())
 
 	resp := h.HandleManagement(abi.ManagementRequest{
@@ -899,8 +961,11 @@ func TestHandleTriggerFailoverBlockedSummarizesUpstreamReason(t *testing.T) {
 	if out.OK || out.StatusCode != http.StatusBadGateway {
 		t.Fatalf("expected ok=false status=502, got %+v", out)
 	}
-	if out.Error != "usage_limit_reached (resets 12-16 05:09)" {
-		t.Fatalf("expected concise English summary without raw JSON, got %q", out.Error)
+	if out.ErrorCode != ErrCodeUsageLimitReached || out.Intercepted || out.ErrorHint == "" {
+		t.Fatalf("expected usage_limit_reached diagnostic with hint, got %+v", out)
+	}
+	if !strings.Contains(out.Error, "12-16 05:09") || !strings.Contains(out.Error, "限额") {
+		t.Fatalf("expected Chinese summary with reset time 12-16 05:09, got %q", out.Error)
 	}
 	if strings.Contains(out.Error, "{") {
 		t.Fatalf("error must not leak raw JSON: %q", out.Error)
@@ -927,7 +992,9 @@ func TestHandleTriggerLongReplyAndFullErrorDetail(t *testing.T) {
 
 		cfg := DefaultConfig()
 		cfg.CPABaseURL = server.URL
-		h := NewHandler(cfg, NewNonceStore(), stubHostAuthClient{})
+		h := NewHandler(cfg, NewNonceStore(), stubHostAuthClient{
+			files: []abi.HostAuthFileEntry{{AuthIndex: "auth-long", Provider: "codex"}},
+		})
 		h.SetHTTPClient(server.Client())
 
 		resp := h.HandleManagement(abi.ManagementRequest{
@@ -957,7 +1024,14 @@ func TestHandleTriggerLongReplyAndFullErrorDetail(t *testing.T) {
 			t.Fatalf("test fixture must exceed 250 chars, got %d", len(rawErrJSON))
 		}
 
+		store := NewNonceStore()
+		ic := NewInterceptor(store)
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			ic.HandleAfterAuth(abi.RequestInterceptRequest{
+				RequestID: "req-401",
+				Headers:   r.Header.Clone(),
+				Metadata:  map[string]any{"selected_auth_index": "auth-401"},
+			})
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusUnauthorized)
 			_, _ = w.Write(rawErrJSON)
@@ -966,7 +1040,9 @@ func TestHandleTriggerLongReplyAndFullErrorDetail(t *testing.T) {
 
 		cfg := DefaultConfig()
 		cfg.CPABaseURL = server.URL
-		h := NewHandler(cfg, NewNonceStore(), stubHostAuthClient{})
+		h := NewHandler(cfg, store, stubHostAuthClient{
+			files: []abi.HostAuthFileEntry{{AuthIndex: "auth-401", Provider: "codex"}},
+		})
 		h.SetHTTPClient(server.Client())
 
 		resp := h.HandleManagement(abi.ManagementRequest{
@@ -978,8 +1054,8 @@ func TestHandleTriggerLongReplyAndFullErrorDetail(t *testing.T) {
 		if err := json.Unmarshal(resp.Body, &out); err != nil {
 			t.Fatalf("unmarshal failed: %v", err)
 		}
-		if out.OK || out.StatusCode != http.StatusUnauthorized {
-			t.Fatalf("expected 401 failure, got %+v", out)
+		if out.OK || out.StatusCode != http.StatusUnauthorized || out.ErrorCode != ErrCodeTokenRevoked || out.ErrorHint == "" {
+			t.Fatalf("expected 401 token_revoked failure, got %+v", out)
 		}
 		if out.ErrorDetail != string(rawErrJSON) {
 			t.Fatalf("expected full untruncated ErrorDetail (%d chars), got (%d chars): %q", len(rawErrJSON), len(out.ErrorDetail), out.ErrorDetail)
@@ -1004,4 +1080,564 @@ func (d *dynamicStubHostAuthClient) ListAuthModels() ([]abi.HostAuthModelsEntry,
 
 func (d *dynamicStubHostAuthClient) ResetCooldown(authIndex string) error {
 	return nil
+}
+
+func TestHandleTriggerAuthNotFound(t *testing.T) {
+	var loopbackCalls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		loopbackCalls.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"output_text":"ok"}`))
+	}))
+	defer server.Close()
+
+	cfg := DefaultConfig()
+	cfg.CPABaseURL = server.URL
+	h := NewHandler(cfg, NewNonceStore(), stubHostAuthClient{
+		files: []abi.HostAuthFileEntry{{AuthIndex: "auth-other", Provider: "codex"}},
+	})
+	h.SetHTTPClient(server.Client())
+
+	resp := h.HandleManagement(abi.ManagementRequest{
+		Method: http.MethodPost,
+		Path:   "/v0/management/plugins/cpa-auth-warmup/trigger",
+		Body:   []byte(`{"auth_index":"auth-gone"}`),
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("expected management 200, got %d", resp.StatusCode)
+	}
+	var out TriggerResponse
+	if err := json.Unmarshal(resp.Body, &out); err != nil {
+		t.Fatalf("unmarshal failed: %v", err)
+	}
+	if out.OK || out.StatusCode != http.StatusNotFound || out.ErrorCode != ErrCodeAuthNotFound || !out.Intercepted || out.ErrorHint == "" {
+		t.Fatalf("expected intercepted 404 auth_not_found, got %+v", out)
+	}
+	if loopbackCalls.Load() != 0 {
+		t.Fatalf("expected zero loopback calls for missing auth, got %d", loopbackCalls.Load())
+	}
+
+	// If host.auth.list fails, do not falsely report auth_not_found.
+	hErr := NewHandler(cfg, NewNonceStore(), stubHostAuthClient{filesErr: errors.New("rpc timeout")})
+	hErr.SetHTTPClient(server.Client())
+	respErr := hErr.HandleManagement(abi.ManagementRequest{
+		Method: http.MethodPost,
+		Path:   "/v0/management/plugins/cpa-auth-warmup/trigger",
+		Body:   []byte(`{"auth_index":"auth-gone"}`),
+	})
+	var outErr TriggerResponse
+	if err := json.Unmarshal(respErr.Body, &outErr); err != nil {
+		t.Fatalf("unmarshal failed: %v", err)
+	}
+	if !outErr.OK || loopbackCalls.Load() != 1 {
+		t.Fatalf("expected list failure to proceed without false 404, got %+v calls=%d", outErr, loopbackCalls.Load())
+	}
+}
+
+func TestHandleTriggerUnavailableLiveProbe(t *testing.T) {
+	futureRetry := time.Now().Add(2 * time.Hour).Truncate(time.Minute)
+	weeklyReset := time.Now().Add(48 * time.Hour).Truncate(time.Minute)
+
+	newFixture := func(fetcher UsageFetcherFunc) (*Handler, *Scheduler, *atomic.Int32, *atomic.Int32, func()) {
+		var resets, loopbacks atomic.Int32
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			loopbacks.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"output_text":"ok"}`))
+		}))
+		host := stubHostAuthClient{
+			files: []abi.HostAuthFileEntry{{
+				AuthIndex:      "auth-cool",
+				Name:           "cool.json",
+				Provider:       "codex",
+				Status:         "error",
+				Unavailable:    true,
+				NextRetryAfter: futureRetry.Format(time.RFC3339),
+				StatusMessage:  "rate limited",
+			}},
+			resetFn: func(authIndex string) error {
+				resets.Add(1)
+				return nil
+			},
+		}
+		cfg := DefaultConfig()
+		cfg.CPABaseURL = server.URL
+		h := NewHandler(cfg, NewNonceStore(), host)
+		h.SetHTTPClient(server.Client())
+		s := NewScheduler(cfg, host, nil, h.Trigger)
+		s.usageFetcher = fetcher
+		h.SetScheduler(s)
+		return h, s, &resets, &loopbacks, func() {
+			s.Stop()
+			server.Close()
+		}
+	}
+
+	t.Run("recovered resets cooldown and succeeds", func(t *testing.T) {
+		h, _, resets, loopbacks, cleanup := newFixture(func(authIndex, ua, orig string, timeout time.Duration) (*WhamUsageSnapshot, error) {
+			return &WhamUsageSnapshot{
+				Allowed: true,
+				PrimaryWindow: &WhamWindow{
+					UsedPercent:        10,
+					LimitWindowSeconds: 18000,
+					ResetAfterSeconds:  10000,
+					ResetAt:            time.Now().Add(3 * time.Hour).Unix(),
+				},
+			}, nil
+		})
+		defer cleanup()
+
+		resp := h.HandleManagement(abi.ManagementRequest{
+			Method: http.MethodPost,
+			Path:   "/v0/management/plugins/cpa-auth-warmup/trigger",
+			Body:   []byte(`{"auth_index":"auth-cool"}`),
+		})
+		var out TriggerResponse
+		_ = json.Unmarshal(resp.Body, &out)
+		if !out.OK || resets.Load() != 1 || loopbacks.Load() != 1 {
+			t.Fatalf("expected reset + loopback success, got %+v resets=%d loopbacks=%d", out, resets.Load(), loopbacks.Load())
+		}
+	})
+
+	t.Run("weekly exhausted returns 503 usage_limit_weekly", func(t *testing.T) {
+		h, s, resets, loopbacks, cleanup := newFixture(func(authIndex, ua, orig string, timeout time.Duration) (*WhamUsageSnapshot, error) {
+			return &WhamUsageSnapshot{
+				Allowed:      false,
+				LimitReached: true,
+				SecondaryWindow: &WhamWindow{
+					UsedPercent:        100,
+					LimitWindowSeconds: 604800,
+					ResetAfterSeconds:  172800,
+					ResetAt:            weeklyReset.Unix(),
+				},
+			}, nil
+		})
+		defer cleanup()
+
+		resp := h.HandleManagement(abi.ManagementRequest{
+			Method: http.MethodPost,
+			Path:   "/v0/management/plugins/cpa-auth-warmup/trigger",
+			Body:   []byte(`{"auth_index":"auth-cool"}`),
+		})
+		var out TriggerResponse
+		_ = json.Unmarshal(resp.Body, &out)
+		if out.OK || out.StatusCode != http.StatusServiceUnavailable || out.ErrorCode != ErrCodeUsageLimitWeekly || !out.Intercepted {
+			t.Fatalf("expected 503 usage_limit_weekly intercept, got %+v", out)
+		}
+		if !strings.Contains(out.Error, weeklyReset.Format("01-02 15:04")) {
+			t.Fatalf("expected weekly reset time in summary, got %q", out.Error)
+		}
+		if q := s.QuotaFor("auth-cool"); q == nil || q.RateLimitUntil != "" {
+			t.Fatalf("local intercept must not record RateLimitUntil, got %+v", q)
+		}
+		if resets.Load() != 0 || loopbacks.Load() != 0 {
+			t.Fatalf("expected zero resets/loopbacks, got resets=%d loopbacks=%d", resets.Load(), loopbacks.Load())
+		}
+	})
+
+	t.Run("token revoked records breaker and returns 401", func(t *testing.T) {
+		h, s, _, loopbacks, cleanup := newFixture(func(authIndex, ua, orig string, timeout time.Duration) (*WhamUsageSnapshot, error) {
+			return nil, &UsageHTTPError{StatusCode: http.StatusUnauthorized, Body: `{"error":{"code":"token_revoked"}}`}
+		})
+		defer cleanup()
+
+		resp := h.HandleManagement(abi.ManagementRequest{
+			Method: http.MethodPost,
+			Path:   "/v0/management/plugins/cpa-auth-warmup/trigger",
+			Body:   []byte(`{"auth_index":"auth-cool"}`),
+		})
+		var out TriggerResponse
+		_ = json.Unmarshal(resp.Body, &out)
+		if out.OK || out.StatusCode != http.StatusUnauthorized || out.ErrorCode != ErrCodeTokenRevoked || !out.Intercepted {
+			t.Fatalf("expected 401 token_revoked intercept, got %+v", out)
+		}
+		if q := s.QuotaFor("auth-cool"); q == nil || !q.AuthRevoked {
+			t.Fatalf("expected AuthRevoked recorded, got %+v", q)
+		}
+		if loopbacks.Load() != 0 {
+			t.Fatalf("expected zero loopbacks, got %d", loopbacks.Load())
+		}
+	})
+
+	t.Run("probe network error returns 503 with probe_error in detail", func(t *testing.T) {
+		h, _, _, loopbacks, cleanup := newFixture(func(authIndex, ua, orig string, timeout time.Duration) (*WhamUsageSnapshot, error) {
+			return nil, errors.New("host.http.do failed: dial tcp timeout")
+		})
+		defer cleanup()
+
+		resp := h.HandleManagement(abi.ManagementRequest{
+			Method: http.MethodPost,
+			Path:   "/v0/management/plugins/cpa-auth-warmup/trigger",
+			Body:   []byte(`{"auth_index":"auth-cool"}`),
+		})
+		var out TriggerResponse
+		_ = json.Unmarshal(resp.Body, &out)
+		if out.OK || out.StatusCode != http.StatusServiceUnavailable || out.ErrorCode != ErrCodeAuthUnavailable || !out.Intercepted {
+			t.Fatalf("expected 503 auth_unavailable intercept, got %+v", out)
+		}
+		if !strings.Contains(out.ErrorDetail, "dial tcp timeout") {
+			t.Fatalf("expected probe_error in ErrorDetail, got %q", out.ErrorDetail)
+		}
+		if loopbacks.Load() != 0 {
+			t.Fatalf("expected zero loopbacks, got %d", loopbacks.Load())
+		}
+	})
+
+	t.Run("probe error with stale usage_limit_reached does not record rateLimitUntil", func(t *testing.T) {
+		host := stubHostAuthClient{
+			files: []abi.HostAuthFileEntry{{
+				AuthIndex:      "auth-stale-rl",
+				Name:           "stale.json",
+				Provider:       "codex",
+				Status:         "error",
+				Unavailable:    true,
+				NextRetryAfter: weeklyReset.Format(time.RFC3339),
+				StatusMessage:  `{"error":{"type":"usage_limit_reached"}}`,
+			}},
+		}
+		cfg := DefaultConfig()
+		h := NewHandler(cfg, NewNonceStore(), host)
+		s := NewScheduler(cfg, host, nil, h.Trigger)
+		s.usageFetcher = func(authIndex, ua, orig string, timeout time.Duration) (*WhamUsageSnapshot, error) {
+			return nil, errors.New("host.http.do failed: connection refused")
+		}
+		h.SetScheduler(s)
+		defer s.Stop()
+
+		resp := h.HandleManagement(abi.ManagementRequest{
+			Method: http.MethodPost,
+			Path:   "/v0/management/plugins/cpa-auth-warmup/trigger",
+			Body:   []byte(`{"auth_index":"auth-stale-rl"}`),
+		})
+		var out TriggerResponse
+		_ = json.Unmarshal(resp.Body, &out)
+		if out.OK || out.ErrorCode != ErrCodeUsageLimitReached || !out.Intercepted {
+			t.Fatalf("expected intercepted usage_limit_reached, got %+v", out)
+		}
+		if q := s.QuotaFor("auth-stale-rl"); q != nil && q.RateLimitUntil != "" {
+			t.Fatalf("local intercept after probe error must not record RateLimitUntil, got %+v", q)
+		}
+	})
+}
+
+func TestHandleTriggerErrorClassificationMatrix(t *testing.T) {
+	futureReset := time.Now().Add(3 * time.Hour).Truncate(time.Second).Unix()
+	cases := []struct {
+		name            string
+		model           string
+		status          int
+		body            string
+		skipCandidates  []string
+		matchTarget     bool
+		blockFailover   bool
+		wantCode        string
+		wantSubstr      string
+		wantRevoked     bool
+		wantRateLimited bool
+	}{
+		{
+			name:        "cpa_api_key_invalid",
+			status:      http.StatusUnauthorized,
+			body:        `{"error":"invalid api key"}`,
+			wantCode:    ErrCodeCPAAPIKeyInvalid,
+			wantRevoked: false,
+		},
+		{
+			name:        "token_revoked",
+			status:      http.StatusUnauthorized,
+			body:        `{"error":{"code":"token_revoked"}}`,
+			matchTarget: true,
+			wantCode:    ErrCodeTokenRevoked,
+			wantRevoked: true,
+		},
+		{
+			name:           "target_not_reached",
+			status:         http.StatusServiceUnavailable,
+			body:           `{"error":{"message":"target auth_index not reached"}}`,
+			skipCandidates: []string{"other-1", "other-2"},
+			wantCode:       ErrCodeTargetNotReached,
+			wantSubstr:     "2",
+		},
+		{
+			name:       "model_unavailable",
+			model:      "gpt-missing",
+			status:     http.StatusNotFound,
+			body:       `{"error":{"message":"model not found"}}`,
+			wantCode:   ErrCodeModelUnavailable,
+			wantSubstr: "gpt-missing",
+		},
+		{
+			name:          "failover_blocked",
+			status:        http.StatusBadGateway,
+			body:          `{"error":{"message":"upstream failed (failover blocked)"}}`,
+			matchTarget:   true,
+			blockFailover: true,
+			wantCode:      ErrCodeFailoverBlocked,
+		},
+		{
+			name:            "direct_429_weekly",
+			status:          http.StatusTooManyRequests,
+			body:            `{"error":{"type":"usage_limit_reached","limit_window_minutes":10080,"resets_at":` + jsonInt64(futureReset) + `}}`,
+			matchTarget:     true,
+			wantCode:        ErrCodeUsageLimitWeekly,
+			wantRateLimited: true,
+		},
+		{
+			name:            "direct_429_upstream_rate_limit",
+			status:          http.StatusTooManyRequests,
+			body:            `{"error":{"type":"rate_limit_exceeded","message":"too many requests"}}`,
+			matchTarget:     true,
+			wantCode:        ErrCodeUpstreamRateLimit,
+			wantRateLimited: true,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			store := NewNonceStore()
+			ic := NewInterceptor(store)
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				for _, c := range tc.skipCandidates {
+					ic.HandleAfterAuth(abi.RequestInterceptRequest{
+						RequestID: "req-m",
+						Headers:   r.Header.Clone(),
+						Metadata:  map[string]any{"selected_auth_index": c},
+					})
+				}
+				if tc.matchTarget {
+					ic.HandleAfterAuth(abi.RequestInterceptRequest{
+						RequestID: "req-m",
+						Headers:   r.Header.Clone(),
+						Metadata:  map[string]any{"selected_auth_index": "auth-1"},
+					})
+				}
+				if tc.blockFailover {
+					ic.HandleAfterAuth(abi.RequestInterceptRequest{
+						RequestID: "req-m",
+						Metadata:  map[string]any{"selected_auth_index": "auth-fallback"},
+					})
+				}
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(tc.status)
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer server.Close()
+
+			host := stubHostAuthClient{
+				files: []abi.HostAuthFileEntry{{AuthIndex: "auth-1", Provider: "codex"}},
+			}
+			cfg := DefaultConfig()
+			cfg.CPABaseURL = server.URL
+			h := NewHandler(cfg, store, host)
+			h.SetHTTPClient(server.Client())
+			s := NewScheduler(cfg, host, nil, h.Trigger)
+			h.SetScheduler(s)
+			defer s.Stop()
+
+			reqBody, _ := json.Marshal(TriggerRequest{AuthIndex: "auth-1", Model: tc.model})
+			resp := h.HandleManagement(abi.ManagementRequest{
+				Method: http.MethodPost,
+				Path:   "/v0/management/plugins/cpa-auth-warmup/trigger",
+				Body:   reqBody,
+			})
+			var out TriggerResponse
+			if err := json.Unmarshal(resp.Body, &out); err != nil {
+				t.Fatalf("unmarshal failed: %v", err)
+			}
+			if out.OK || out.StatusCode != tc.status || out.ErrorCode != tc.wantCode || out.ErrorHint == "" {
+				t.Fatalf("expected status=%d code=%s with hint, got %+v", tc.status, tc.wantCode, out)
+			}
+			if tc.wantSubstr != "" && !strings.Contains(out.Error, tc.wantSubstr) {
+				t.Fatalf("expected %q in Error %q", tc.wantSubstr, out.Error)
+			}
+			q := s.QuotaFor("auth-1")
+			gotRevoked := q != nil && q.AuthRevoked
+			if gotRevoked != tc.wantRevoked {
+				t.Fatalf("expected AuthRevoked=%v, got %v (quota=%+v)", tc.wantRevoked, gotRevoked, q)
+			}
+			gotRL := q != nil && q.RateLimitUntil != ""
+			if gotRL != tc.wantRateLimited {
+				t.Fatalf("expected RateLimitUntil present=%v, got %v (quota=%+v)", tc.wantRateLimited, gotRL, q)
+			}
+		})
+	}
+
+	t.Run("timeout", func(t *testing.T) {
+		release := make(chan struct{})
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			select {
+			case <-release:
+			case <-r.Context().Done():
+			}
+		}))
+		defer func() {
+			close(release)
+			server.Close()
+		}()
+
+		cfg := DefaultConfig()
+		cfg.CPABaseURL = server.URL
+		cfg.TimeoutSeconds = 1
+		h := NewHandler(cfg, NewNonceStore(), stubHostAuthClient{
+			files: []abi.HostAuthFileEntry{{AuthIndex: "auth-1", Provider: "codex"}},
+		})
+		h.SetHTTPClient(&http.Client{Timeout: 25 * time.Millisecond})
+
+		resp := h.HandleManagement(abi.ManagementRequest{
+			Method: http.MethodPost,
+			Path:   "/v0/management/plugins/cpa-auth-warmup/trigger",
+			Body:   []byte(`{"auth_index":"auth-1"}`),
+		})
+		var out TriggerResponse
+		_ = json.Unmarshal(resp.Body, &out)
+		if out.OK || out.StatusCode != 0 || out.ErrorCode != ErrCodeTimeout || out.ErrorHint == "" {
+			t.Fatalf("expected timeout diagnostic, got %+v", out)
+		}
+	})
+
+	t.Run("loopback_network_error", func(t *testing.T) {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+		closedURL := server.URL
+		server.Close()
+
+		cfg := DefaultConfig()
+		cfg.CPABaseURL = closedURL
+		h := NewHandler(cfg, NewNonceStore(), stubHostAuthClient{
+			files: []abi.HostAuthFileEntry{{AuthIndex: "auth-1", Provider: "codex"}},
+		})
+
+		resp := h.HandleManagement(abi.ManagementRequest{
+			Method: http.MethodPost,
+			Path:   "/v0/management/plugins/cpa-auth-warmup/trigger",
+			Body:   []byte(`{"auth_index":"auth-1"}`),
+		})
+		var out TriggerResponse
+		_ = json.Unmarshal(resp.Body, &out)
+		if out.OK || out.StatusCode != 0 || out.ErrorCode != ErrCodeLoopbackNetworkErr || out.ErrorHint == "" {
+			t.Fatalf("expected loopback_network_error diagnostic, got %+v", out)
+		}
+	})
+}
+
+func jsonInt64(v int64) string {
+	b, _ := json.Marshal(v)
+	return string(b)
+}
+
+func TestHandleListAuthsForceRefreshAndPruneRemoved(t *testing.T) {
+	baseNow := time.Date(2026, 12, 16, 10, 0, 0, 0, time.UTC)
+	var nowUnix atomic.Int64
+	nowUnix.Store(baseNow.Unix())
+
+	host := stubHostAuthClient{
+		files: []abi.HostAuthFileEntry{
+			{
+				AuthIndex:     "auth-1",
+				Name:          "a1.json",
+				Provider:      "codex",
+				ModTime:       "2026-12-16T09:00:00Z",
+				Note:          "primary pool",
+				Disabled:      true,
+				StatusMessage: `{"error":{"type":"usage_limit_reached","limit_window_minutes":10080}}`,
+			},
+			{
+				AuthIndex: "auth-2",
+				Name:      "a2.json",
+				Provider:  "codex",
+			},
+		},
+	}
+
+	var fetchCalls atomic.Int32
+	fetched := make(chan struct{}, 4)
+	cfg := DefaultConfig()
+	h := NewHandler(cfg, NewNonceStore(), host)
+	s := NewScheduler(cfg, host, nil, nil)
+	s.now = func() time.Time { return time.Unix(nowUnix.Load(), 0).UTC() }
+	s.usageFetcher = func(authIndex, ua, orig string, timeout time.Duration) (*WhamUsageSnapshot, error) {
+		fetchCalls.Add(1)
+		fetched <- struct{}{}
+		return &WhamUsageSnapshot{Allowed: true}, nil
+	}
+	s.mu.Lock()
+	s.states["auth-2"] = &accountScheduleState{
+		hasQuota:      true,
+		allowed:       true,
+		lastCheckedAt: baseNow.Add(-10 * time.Second), // inside 60s TTL, outside 5s force guard
+		backoffUntil:  baseNow.Add(5 * time.Minute),
+	}
+	s.states["auth-removed"] = &accountScheduleState{
+		hasQuota:      true,
+		lastCheckedAt: baseNow,
+	}
+	s.mu.Unlock()
+	h.SetScheduler(s)
+	defer s.Stop()
+
+	// Normal GET /auths prunes auth-removed, maps metadata fields, and skips cached/backed-off auth-2.
+	resp1 := h.HandleManagement(abi.ManagementRequest{
+		Method: http.MethodGet,
+		Path:   "/v0/management/plugins/cpa-auth-warmup/auths",
+	})
+	var out1 AuthsResponse
+	if err := json.Unmarshal(resp1.Body, &out1); err != nil {
+		t.Fatalf("unmarshal failed: %v", err)
+	}
+	if s.QuotaFor("auth-removed") != nil {
+		t.Fatal("expected auth-removed pruned by GET /auths")
+	}
+	if out1.QuotaRefreshing || fetchCalls.Load() != 0 {
+		t.Fatalf("expected no refresh without force, refreshing=%v calls=%d", out1.QuotaRefreshing, fetchCalls.Load())
+	}
+	if len(out1.Auths) != 2 || out1.Auths[0].ModTime != "2026-12-16T09:00:00Z" || out1.Auths[0].Note != "primary pool" || out1.Auths[0].UnavailableReason != "周限额已耗尽" {
+		t.Fatalf("unexpected auth metadata: %+v", out1.Auths)
+	}
+
+	// GET /auths?force=1 bypasses quotaCacheTTL and backoffUntil for auth-2 (still skips disabled auth-1).
+	resp2 := h.HandleManagement(abi.ManagementRequest{
+		Method: http.MethodGet,
+		Path:   "/v0/management/plugins/cpa-auth-warmup/auths",
+		Query:  url.Values{"force": {"1"}},
+	})
+	var out2 AuthsResponse
+	_ = json.Unmarshal(resp2.Body, &out2)
+	if !out2.QuotaRefreshing {
+		t.Fatal("expected quota_refreshing=true for force=1")
+	}
+	select {
+	case <-fetched:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for forced quota fetch")
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		r := h.HandleManagement(abi.ManagementRequest{
+			Method: http.MethodGet,
+			Path:   "/v0/management/plugins/cpa-auth-warmup/auths",
+		})
+		var o AuthsResponse
+		_ = json.Unmarshal(r.Body, &o)
+		if !o.QuotaRefreshing {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("timed out waiting for quota_refreshing to clear")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if fetchCalls.Load() != 1 {
+		t.Fatalf("expected exactly 1 forced fetch, got %d", fetchCalls.Load())
+	}
+
+	// Immediate repeat force=TRUE within minForceRefreshInterval (5s) is guarded.
+	resp3 := h.HandleManagement(abi.ManagementRequest{
+		Method: http.MethodGet,
+		Path:   "/v0/management/plugins/cpa-auth-warmup/auths",
+		Query:  url.Values{"force": {"TRUE"}},
+	})
+	var out3 AuthsResponse
+	_ = json.Unmarshal(resp3.Body, &out3)
+	if out3.QuotaRefreshing || fetchCalls.Load() != 1 {
+		t.Fatalf("expected minForceRefreshInterval guard, refreshing=%v calls=%d", out3.QuotaRefreshing, fetchCalls.Load())
+	}
 }

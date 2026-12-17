@@ -984,7 +984,7 @@ func TestStaleCooldownNormalizationResetAndAsyncRefresh(t *testing.T) {
 				ResetAfterSeconds:  518400,
 				ResetAt:            weeklyReset.Unix(),
 			},
-		}, nil, now, 60*time.Second)
+		}, nil, now, 60*time.Second, false)
 
 		q := s.QuotaFor("idle-5h")
 		if q == nil || q.NextAutoWarmupAt != "" {
@@ -1071,7 +1071,7 @@ func TestV040HardeningCircuitBreakerRetryAndZeroDoubleTap(t *testing.T) {
 		s.stagger = 0
 		s.triggerStaggerMin = 0
 		s.triggerStaggerMax = 0
-		s.tokenFPFn = func(authIndex string) string { return currentFP }
+		s.identityFn = func(authIndex string) AuthIdentity { return AuthIdentity{TokenFP: currentFP} }
 		s.usageFetcher = func(authIndex, userAgent, originator string, timeout time.Duration) (*WhamUsageSnapshot, error) {
 			atomic.AddInt32(&usageCalls, 1)
 			if currentFP == "fp-old-token" {
@@ -1086,7 +1086,7 @@ func TestV040HardeningCircuitBreakerRetryAndZeroDoubleTap(t *testing.T) {
 			t.Fatalf("expected 1 usage call and 0 triggers, got usage=%d triggers=%d", usageCalls, triggers)
 		}
 		q := s.QuotaFor("revoked-1")
-		if q == nil || !q.AutoWarmupPaused || q.AutoWarmupPauseReason != pauseReasonTokenRevoked {
+		if q == nil || !q.AuthRevoked || !q.AutoWarmupPaused || q.AutoWarmupPauseReason != pauseReasonTokenRevoked {
 			t.Fatalf("expected token_revoked pause state, got %+v", q)
 		}
 
@@ -1104,7 +1104,7 @@ func TestV040HardeningCircuitBreakerRetryAndZeroDoubleTap(t *testing.T) {
 			t.Fatalf("expected auto-recovery on token change, got usage=%d triggers=%d", usageCalls, triggers)
 		}
 		qAfter := s.QuotaFor("revoked-1")
-		if qAfter == nil || qAfter.AutoWarmupPaused {
+		if qAfter == nil || qAfter.AuthRevoked || qAfter.AutoWarmupPaused {
 			t.Fatalf("expected pause cleared after recovery, got %+v", qAfter)
 		}
 	})
@@ -1210,6 +1210,9 @@ func TestV040HardeningCircuitBreakerRetryAndZeroDoubleTap(t *testing.T) {
 		}
 		if s.states["rl-1"].cycleRetryCount != 0 {
 			t.Fatalf("429 must not burn transient cycleRetryCount, got %d", s.states["rl-1"].cycleRetryCount)
+		}
+		if !s.states["rl-1"].rateLimitUntil.Equal(expected) || !s.states["rl-1"].backoffUntil.IsZero() {
+			t.Fatalf("expected rateLimitUntil=%s and empty backoffUntil, got rl=%s bo=%s", expected.Format(time.RFC3339), s.states["rl-1"].rateLimitUntil, s.states["rl-1"].backoffUntil)
 		}
 	})
 
@@ -1814,7 +1817,7 @@ func TestSchedulerConcurrentLifecycleAndRefresh(t *testing.T) {
 		waitForSignal(t, authClient.onList, "initial scan")
 
 		refreshFiles := []abi.HostAuthFileEntry{{AuthIndex: "slow-1", Provider: "codex"}}
-		if !s.RefreshQuotasAsync(refreshFiles) {
+		if !s.RefreshQuotasAsync(refreshFiles, false) {
 			t.Fatal("expected RefreshQuotasAsync to report in-flight refresh")
 		}
 		waitForSignal(t, entered, "slow usageFetcher entry")
@@ -1847,7 +1850,7 @@ func TestSchedulerConcurrentLifecycleAndRefresh(t *testing.T) {
 			time.Sleep(time.Millisecond)
 		}
 		assertNoSignal(t, pauseDone, 60*time.Millisecond, "Pause returning before slow refresh completes")
-		if s.RefreshQuotasAsync([]abi.HostAuthFileEntry{{AuthIndex: "slow-2", Provider: "codex"}}) {
+		if s.RefreshQuotasAsync([]abi.HostAuthFileEntry{{AuthIndex: "slow-2", Provider: "codex"}}, false) {
 			t.Fatal("expected RefreshQuotasAsync to reject new work while paused")
 		}
 
@@ -1895,7 +1898,7 @@ func TestSchedulerConcurrentLifecycleAndRefresh(t *testing.T) {
 				defer wg.Done()
 				for i := 0; i < 40; i++ {
 					id := "r-" + strconv.Itoa(int(seq.Add(1)))
-					s.RefreshQuotasAsync([]abi.HostAuthFileEntry{{AuthIndex: id, Provider: "codex"}})
+					s.RefreshQuotasAsync([]abi.HostAuthFileEntry{{AuthIndex: id, Provider: "codex"}}, false)
 					time.Sleep(150 * time.Microsecond)
 				}
 			}()
@@ -1947,7 +1950,7 @@ func TestSchedulerConcurrentLifecycleAndRefresh(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			id := "r-" + strconv.Itoa(int(seq.Add(1)))
-			s.RefreshQuotasAsync([]abi.HostAuthFileEntry{{AuthIndex: id, Provider: "codex"}})
+			s.RefreshQuotasAsync([]abi.HostAuthFileEntry{{AuthIndex: id, Provider: "codex"}}, false)
 		}()
 		wg.Wait()
 
@@ -1955,4 +1958,519 @@ func TestSchedulerConcurrentLifecycleAndRefresh(t *testing.T) {
 			t.Fatalf("expected permanently stopped loop after concurrent Stop, got running=%v stopped=%v", running, stopped)
 		}
 	})
+}
+
+func TestSchedulerRateLimitUntilContinuesProbingAndRecovers(t *testing.T) {
+	t.Run("lagging snapshot stays blocked then recovers after observing exhaustion", func(t *testing.T) {
+		now := time.Date(2026, 12, 16, 8, 0, 0, 0, time.UTC)
+		reset5h := now.Add(17995 * time.Second).Unix()
+		resetWeekly := now.Add(72 * time.Hour).Unix()
+		detailReset := now.Add(4 * time.Hour)
+
+		cfg := DefaultConfig()
+		cfg.AutoWarmupEnabled = true
+		cfg.AutoWarmupDelaySeconds = 60
+		cfg.AutoWarmupJitterSeconds = 0
+		cfg.AutoWarmupScanMinutes = 15
+
+		authClient := stubHostAuthClient{
+			files: []abi.HostAuthFileEntry{{
+				AuthIndex:      "rl-probe",
+				Provider:       "codex",
+				NextRetryAfter: now.Add(72 * time.Hour).Format(time.RFC3339),
+			}},
+		}
+
+		mode := "lag"
+		var usageCalls, triggers atomic.Int32
+		s := NewScheduler(cfg, authClient, nil, func(authIndex, model, effort, prompt string) TriggerResponse {
+			n := triggers.Add(1)
+			if n == 1 {
+				return TriggerResponse{
+					OK:          false,
+					StatusCode:  http.StatusTooManyRequests,
+					ErrorCode:   ErrCodeUsageLimitWeekly,
+					Error:       "周限额已耗尽",
+					ErrorDetail: `{"error":{"type":"usage_limit_reached","resets_at":` + strconv.FormatInt(detailReset.Unix(), 10) + `}}`,
+				}
+			}
+			return TriggerResponse{OK: true, StatusCode: http.StatusOK}
+		})
+		s.now = func() time.Time { return now }
+		s.stagger = 0
+		s.triggerStaggerMin = 0
+		s.triggerStaggerMax = 0
+		s.usageFetcher = func(authIndex, ua, orig string, timeout time.Duration) (*WhamUsageSnapshot, error) {
+			usageCalls.Add(1)
+			if mode == "exhausted" {
+				return &WhamUsageSnapshot{
+					Allowed:      false,
+					LimitReached: true,
+					SecondaryWindow: &WhamWindow{
+						UsedPercent:        100,
+						LimitWindowSeconds: 604800,
+						ResetAfterSeconds:  259200,
+						ResetAt:            resetWeekly,
+					},
+				}, nil
+			}
+			return &WhamUsageSnapshot{
+				Allowed: true,
+				PrimaryWindow: &WhamWindow{
+					UsedPercent:        0,
+					LimitWindowSeconds: 18000,
+					ResetAfterSeconds:  17995,
+					ResetAt:            reset5h,
+				},
+			}, nil
+		}
+
+		// Pass 1: triggers and records rateLimitUntil from resets_at (not 72h NextRetryAfter).
+		s.RunOnce(context.Background())
+		expectedRL := detailReset.Add(60 * time.Second)
+		if triggers.Load() != 1 || usageCalls.Load() != 1 {
+			t.Fatalf("expected 1 trigger and 1 usage call, got trig=%d usage=%d", triggers.Load(), usageCalls.Load())
+		}
+		q1 := s.QuotaFor("rl-probe")
+		if q1 == nil || q1.RateLimitUntil == "" || q1.BackoffUntil != "" {
+			t.Fatalf("expected RateLimitUntil=%s and empty BackoffUntil, got %+v", expectedRL.Format(time.RFC3339), q1)
+		}
+		parsedRL, err := time.Parse(time.RFC3339, q1.RateLimitUntil)
+		if err != nil || !parsedRL.Equal(expectedRL) {
+			t.Fatalf("expected RateLimitUntil=%s, got %q (err=%v)", expectedRL.Format(time.RFC3339), q1.RateLimitUntil, err)
+		}
+
+		// Pass 2 (+16m): probes wham/usage, lagging snapshot matches rateLimitSnap -> no duplicate trigger.
+		now = now.Add(16 * time.Minute)
+		s.RunOnce(context.Background())
+		if usageCalls.Load() != 2 || triggers.Load() != 1 {
+			t.Fatalf("expected probe without re-trigger on lag, got usage=%d trig=%d", usageCalls.Load(), triggers.Load())
+		}
+
+		// Pass 3 (+32m): observes exhausted snapshot.
+		mode = "exhausted"
+		now = now.Add(16 * time.Minute)
+		s.RunOnce(context.Background())
+		if usageCalls.Load() != 3 || triggers.Load() != 1 {
+			t.Fatalf("expected 0 trigger while exhausted, got usage=%d trig=%d", usageCalls.Load(), triggers.Load())
+		}
+
+		// Pass 4 (+48m): snapshot becomes eligible again -> clears rateLimitUntil and triggers immediately.
+		mode = "recovered"
+		now = now.Add(16 * time.Minute)
+		s.RunOnce(context.Background())
+		if usageCalls.Load() != 4 || triggers.Load() != 2 {
+			t.Fatalf("expected recovery trigger after exhaustion cleared, got usage=%d trig=%d", usageCalls.Load(), triggers.Load())
+		}
+		if q4 := s.QuotaFor("rl-probe"); q4 == nil || q4.RateLimitUntil != "" {
+			t.Fatalf("expected RateLimitUntil cleared, got %+v", q4)
+		}
+	})
+
+	t.Run("recovers on reset_at change without observing exhausted snapshot", func(t *testing.T) {
+		now := time.Date(2026, 12, 16, 8, 0, 0, 0, time.UTC)
+		resetAt := now.Add(17995 * time.Second).Unix()
+
+		cfg := DefaultConfig()
+		cfg.AutoWarmupEnabled = true
+		cfg.AutoWarmupDelaySeconds = 60
+		cfg.AutoWarmupJitterSeconds = 0
+		cfg.AutoWarmupScanMinutes = 15
+
+		authClient := stubHostAuthClient{
+			files: []abi.HostAuthFileEntry{{AuthIndex: "rl-reset", Provider: "codex"}},
+		}
+		var triggers atomic.Int32
+		s := NewScheduler(cfg, authClient, nil, func(authIndex, model, effort, prompt string) TriggerResponse {
+			if triggers.Add(1) == 1 {
+				return TriggerResponse{
+					OK:          false,
+					StatusCode:  http.StatusTooManyRequests,
+					ErrorCode:   ErrCodeUsageLimit5h,
+					ErrorDetail: `{"error":{"type":"usage_limit_reached","resets_in_seconds":7200}}`,
+				}
+			}
+			return TriggerResponse{OK: true, StatusCode: http.StatusOK}
+		})
+		s.now = func() time.Time { return now }
+		s.stagger = 0
+		s.triggerStaggerMin = 0
+		s.triggerStaggerMax = 0
+		s.usageFetcher = func(authIndex, ua, orig string, timeout time.Duration) (*WhamUsageSnapshot, error) {
+			return &WhamUsageSnapshot{
+				Allowed: true,
+				PrimaryWindow: &WhamWindow{
+					UsedPercent:        0,
+					LimitWindowSeconds: 18000,
+					ResetAfterSeconds:  17995,
+					ResetAt:            resetAt,
+				},
+			}, nil
+		}
+
+		s.RunOnce(context.Background())
+		if triggers.Load() != 1 {
+			t.Fatalf("expected 1 trigger, got %d", triggers.Load())
+		}
+
+		now = now.Add(16 * time.Minute)
+		resetAt += 3600
+		s.RunOnce(context.Background())
+		if triggers.Load() != 2 {
+			t.Fatalf("expected recovery trigger on reset_at change, got %d", triggers.Load())
+		}
+	})
+
+	t.Run("cold RecordRateLimit without prior quota seeds snapshot then recovers on change", func(t *testing.T) {
+		now := time.Date(2026, 12, 16, 8, 0, 0, 0, time.UTC)
+		cfg := DefaultConfig()
+		cfg.AutoWarmupDelaySeconds = 60
+		cfg.AutoWarmupJitterSeconds = 0
+		s := NewScheduler(cfg, stubHostAuthClient{}, nil, nil)
+		s.now = func() time.Time { return now }
+
+		s.RecordRateLimit("rl-cold", `{"error":{"type":"usage_limit_reached","resets_in_seconds":7200}}`, "")
+		if q := s.QuotaFor("rl-cold"); q == nil || q.RateLimitUntil == "" {
+			t.Fatalf("expected RateLimitUntil set on cold RecordRateLimit, got %+v", q)
+		}
+
+		reset1 := now.Add(2 * time.Hour).Unix()
+		snapLag := &WhamUsageSnapshot{
+			Allowed: true,
+			PrimaryWindow: &WhamWindow{
+				UsedPercent:        80,
+				LimitWindowSeconds: 18000,
+				ResetAfterSeconds:  7200,
+				ResetAt:            reset1,
+			},
+		}
+		// First eligible snapshot seeds rateLimitSnap without clearing.
+		now = now.Add(10 * time.Minute)
+		s.recordUsageResult("rl-cold", snapLag, nil, now, time.Minute, false)
+		if q := s.QuotaFor("rl-cold"); q == nil || q.RateLimitUntil == "" {
+			t.Fatalf("first eligible snapshot after cold 429 must seed baseline and keep RateLimitUntil, got %+v", q)
+		}
+		// Identical snapshot stays blocked.
+		now = now.Add(10 * time.Minute)
+		s.recordUsageResult("rl-cold", snapLag, nil, now, time.Minute, false)
+		if q := s.QuotaFor("rl-cold"); q == nil || q.RateLimitUntil == "" {
+			t.Fatalf("unchanged snapshot must keep RateLimitUntil, got %+v", q)
+		}
+		// Subsequent recovery (used_percent drop / reset_at shift) clears RateLimitUntil.
+		now = now.Add(10 * time.Minute)
+		s.recordUsageResult("rl-cold", &WhamUsageSnapshot{
+			Allowed: true,
+			PrimaryWindow: &WhamWindow{
+				UsedPercent:        0,
+				LimitWindowSeconds: 18000,
+				ResetAfterSeconds:  17995,
+				ResetAt:            reset1 + 3600,
+			},
+		}, nil, now, time.Minute, false)
+		if q := s.QuotaFor("rl-cold"); q == nil || q.RateLimitUntil != "" {
+			t.Fatalf("expected RateLimitUntil cleared on recovery change after seeding baseline, got %+v", q)
+		}
+	})
+
+	t.Run("cpa_api_key_invalid 401 does not trip AuthRevoked", func(t *testing.T) {
+		now := time.Date(2026, 12, 16, 8, 0, 0, 0, time.UTC)
+		cfg := DefaultConfig()
+		cfg.AutoWarmupEnabled = true
+		cfg.AutoWarmupJitterSeconds = 0
+		host := stubHostAuthClient{
+			files: []abi.HostAuthFileEntry{{AuthIndex: "acc-key", Provider: "codex"}},
+		}
+		s := NewScheduler(cfg, host, nil, func(authIndex, model, effort, prompt string) TriggerResponse {
+			return TriggerResponse{
+				OK:         false,
+				StatusCode: http.StatusUnauthorized,
+				ErrorCode:  ErrCodeCPAAPIKeyInvalid,
+				Error:      "CPA 接口鉴权失败",
+				ErrorHint:  "检查 api_key",
+			}
+		})
+		s.now = func() time.Time { return now }
+		s.stagger = 0
+		s.usageFetcher = func(authIndex, ua, orig string, timeout time.Duration) (*WhamUsageSnapshot, error) {
+			return &WhamUsageSnapshot{Allowed: true, PrimaryWindow: nil}, nil
+		}
+		s.RunOnce(context.Background())
+		q := s.QuotaFor("acc-key")
+		if q == nil || q.AuthRevoked || q.LastAutoWarmupErrorCode != ErrCodeCPAAPIKeyInvalid || q.LastAutoWarmupErrorHint != "检查 api_key" {
+			t.Fatalf("unexpected quota state for cpa_api_key_invalid: %+v", q)
+		}
+	})
+}
+
+func TestSchedulerForceRefreshBypassesCacheAndBackoffAndWakesOnRecovery(t *testing.T) {
+	baseNow := time.Date(2026, 12, 16, 9, 0, 0, 0, time.UTC)
+	var nowUnix atomic.Int64
+	nowUnix.Store(baseNow.Add(10 * time.Second).Unix())
+
+	cfg := DefaultConfig()
+	cfg.AutoWarmupEnabled = true
+	files := []abi.HostAuthFileEntry{{AuthIndex: "acc-1", Provider: "codex"}}
+
+	s := NewScheduler(cfg, stubHostAuthClient{files: files}, nil, nil)
+	s.now = func() time.Time { return time.Unix(nowUnix.Load(), 0).UTC() }
+	s.usageFetcher = func(authIndex, ua, orig string, timeout time.Duration) (*WhamUsageSnapshot, error) {
+		return &WhamUsageSnapshot{Allowed: true, PrimaryWindow: nil}, nil
+	}
+	s.states["acc-1"] = &accountScheduleState{
+		hasQuota:                   true,
+		allowed:                    false,
+		limitReached:               true,
+		lastCheckedAt:              baseNow,
+		backoffUntil:               baseNow.Add(10 * time.Minute),
+		rateLimitUntil:             baseNow.Add(2 * time.Hour),
+		rateLimitObservedExhausted: true,
+	}
+	defer s.Stop()
+
+	if s.RefreshQuotasAsync(files, false) {
+		t.Fatal("expected non-force refresh skipped while inside TTL and backoff")
+	}
+	if !s.RefreshQuotasAsync(files, true) {
+		t.Fatal("expected force refresh to bypass TTL and backoff")
+	}
+
+	waitForSignal(t, s.wakeup, "scheduler wakeup after async recovery")
+	q := s.QuotaFor("acc-1")
+	if q == nil || q.BackoffUntil != "" || q.RateLimitUntil != "" {
+		t.Fatalf("expected backoffUntil and rateLimitUntil cleared, got %+v", q)
+	}
+}
+
+func TestSchedulerIdentityAndModTimeTransitions(t *testing.T) {
+	jwt := makeFakeJWT(map[string]any{
+		"https://api.openai.com/auth": map[string]any{
+			"chatgpt_account_id": "acct-jwt",
+			"chatgpt_plan_type":  "Plus",
+		},
+	})
+	authJSON, _ := json.Marshal(map[string]any{
+		"access_token": "tok-abc",
+		"id_token":     jwt,
+	})
+	usageClient := &stubUsageClient{
+		authFiles: map[string]abi.HostAuthGetResponse{
+			"acc-1": {AuthIndex: "acc-1", JSON: authJSON},
+		},
+	}
+	gotID := ReadAuthIdentity(usageClient, "acc-1")
+	if len(gotID.TokenFP) != 16 || gotID.AccountID != "acct-jwt" || gotID.PlanType != "plus" {
+		t.Fatalf("unexpected ReadAuthIdentity result: %+v", gotID)
+	}
+
+	now := time.Date(2026, 12, 16, 9, 0, 0, 0, time.UTC)
+	s := NewScheduler(DefaultConfig(), stubHostAuthClient{}, nil, nil)
+	s.now = func() time.Time { return now }
+
+	curID := AuthIdentity{TokenFP: "fp-1", AccountID: "acct-1", PlanType: "plus"}
+	s.identityFn = func(authIndex string) AuthIdentity {
+		// Calling s.Status() confirms s.mu is not held during identityFn.
+		_ = s.Status()
+		return curID
+	}
+
+	// Verify RecordAuthRevoked and 401 recordUsageResult also invoke identityFn outside s.mu.
+	s.RecordAuthRevoked("acc-lock", "token_revoked")
+	s.recordUsageResult("acc-lock-2", nil, &UsageHTTPError{StatusCode: http.StatusUnauthorized, Body: "token_revoked"}, now, time.Minute, false)
+
+	cd5h := now.Add(-1 * time.Hour)
+	cdWeekly := now.Add(-2 * time.Hour)
+	s.states["acc-1"] = &accountScheduleState{
+		hasQuota:           true,
+		last5hWarmupAt:     cd5h,
+		lastWeeklyWarmupAt: cdWeekly,
+		lastTokenFP:        "fp-1",
+		lastAccountID:      "acct-1",
+		lastPlanType:       "plus",
+		lastModTime:        "2026-12-16T08:00:00Z",
+		authRevoked:        true,
+		revokedTokenFP:     "fp-1",
+		pausedReason:       pauseReasonTokenRevoked,
+		rateLimitUntil:     now.Add(2 * time.Hour),
+		backoffUntil:       now.Add(10 * time.Minute),
+	}
+
+	// TokenFP-only change clears revocation/rateLimit/backoff/pause but preserves hard cooldowns.
+	curID.TokenFP = "fp-2"
+	if !s.syncAuthIdentity("acc-1", "2026-12-16T08:00:00Z") {
+		t.Fatal("expected forceFetch=true on TokenFP change")
+	}
+	st := s.states["acc-1"]
+	if st.authRevoked || st.pausedReason != "" || !st.rateLimitUntil.IsZero() || !st.backoffUntil.IsZero() {
+		t.Fatalf("expected transient/revoked flags cleared on TokenFP change, got %+v", st)
+	}
+	if !st.last5hWarmupAt.Equal(cd5h) || !st.lastWeeklyWarmupAt.Equal(cdWeekly) {
+		t.Fatalf("expected hard cooldowns preserved on TokenFP-only change, got 5h=%v weekly=%v", st.last5hWarmupAt, st.lastWeeklyWarmupAt)
+	}
+
+	// AccountID change (with updated modtime) clears hard cooldowns as well.
+	curID.AccountID = "acct-2"
+	if !s.syncAuthIdentity("acc-1", "2026-12-16T08:01:00Z") {
+		t.Fatal("expected forceFetch=true on AccountID change")
+	}
+	if st.hasQuota || !st.last5hWarmupAt.IsZero() || !st.lastWeeklyWarmupAt.IsZero() {
+		t.Fatalf("expected full reset on AccountID change, got %+v", st)
+	}
+
+	// PlanType change (with updated modtime) clears hard cooldowns as well.
+	st.hasQuota = true
+	st.last5hWarmupAt = cd5h
+	st.lastWeeklyWarmupAt = cdWeekly
+	curID.PlanType = "pro"
+	if !s.syncAuthIdentity("acc-1", "2026-12-16T08:02:00Z") {
+		t.Fatal("expected forceFetch=true on PlanType change")
+	}
+	if st.hasQuota || !st.last5hWarmupAt.IsZero() || !st.lastWeeklyWarmupAt.IsZero() {
+		t.Fatalf("expected full reset on PlanType change, got %+v", st)
+	}
+
+	// ModTime-only change clears notOAuth and forces refresh.
+	st.notOAuth = true
+	if !s.syncAuthIdentity("acc-1", "2026-12-16T08:05:00Z") {
+		t.Fatal("expected forceFetch=true on ModTime change")
+	}
+	if st.notOAuth {
+		t.Fatal("expected notOAuth cleared on ModTime change")
+	}
+
+	// Revoked state with lastTokenFP set and empty revokedTokenFP must not treat the same token as rotated.
+	st.authRevoked = true
+	st.revokedTokenFP = ""
+	st.lastTokenFP = curID.TokenFP
+	if s.syncAuthIdentity("acc-1", "2026-12-16T08:05:00Z") {
+		t.Fatal("expected forceFetch=false when token matches lastTokenFP")
+	}
+	if !st.authRevoked {
+		t.Fatal("expected authRevoked preserved when token matches lastTokenFP")
+	}
+}
+
+func TestSchedulerDisabledTransitionAndPruneRemoved(t *testing.T) {
+	now := time.Date(2026, 12, 16, 10, 0, 0, 0, time.UTC)
+	files := []abi.HostAuthFileEntry{
+		{AuthIndex: "acc-1", Provider: "codex", Disabled: true},
+		{AuthIndex: "acc-rev", Provider: "codex", Disabled: true},
+	}
+	host := &dynamicStubHostAuthClient{
+		listFn: func() ([]abi.HostAuthFileEntry, error) { return files, nil },
+	}
+	cfg := DefaultConfig()
+	cfg.AutoWarmupEnabled = true
+	cfg.AutoWarmupJitterSeconds = 0
+
+	fetched := map[string]int{}
+	s := NewScheduler(cfg, host, nil, func(authIndex, model, effort, prompt string) TriggerResponse {
+		return TriggerResponse{OK: true, StatusCode: http.StatusOK}
+	})
+	s.now = func() time.Time { return now }
+	s.stagger = 0
+	s.identityFn = func(authIndex string) AuthIdentity {
+		if authIndex == "acc-rev" {
+			return AuthIdentity{TokenFP: "fp-rev"}
+		}
+		return AuthIdentity{TokenFP: "fp-1"}
+	}
+	s.usageFetcher = func(authIndex, ua, orig string, timeout time.Duration) (*WhamUsageSnapshot, error) {
+		fetched[authIndex]++
+		return &WhamUsageSnapshot{
+			Allowed: true,
+			PrimaryWindow: &WhamWindow{
+				UsedPercent:        5,
+				LimitWindowSeconds: 18000,
+				ResetAfterSeconds:  10000,
+				ResetAt:            now.Add(3 * time.Hour).Unix(),
+			},
+		}, nil
+	}
+	s.states["acc-1"] = &accountScheduleState{
+		hasQuota:         true,
+		lastCheckedAt:    now,
+		backoffUntil:     now.Add(30 * time.Minute),
+		rateLimitUntil:   now.Add(2 * time.Hour),
+		cycleRetryCount:  2,
+		nextAutoWarmupAt: now.Add(2 * time.Hour),
+	}
+	s.states["acc-rev"] = &accountScheduleState{
+		authRevoked:    true,
+		revokedTokenFP: "fp-rev",
+		lastTokenFP:    "fp-rev",
+		pausedReason:   pauseReasonTokenRevoked,
+	}
+
+	// Pass 1: disabled -> zero wham/usage calls, lastDisabled recorded, nextAutoWarmupAt cleared.
+	s.RunOnce(context.Background())
+	if len(fetched) != 0 {
+		t.Fatalf("disabled accounts must not be polled, got %+v", fetched)
+	}
+	if !s.states["acc-1"].lastDisabled || !s.states["acc-1"].nextAutoWarmupAt.IsZero() {
+		t.Fatalf("expected lastDisabled=true and empty nextAutoWarmupAt, got %+v", s.states["acc-1"])
+	}
+
+	// Pass 2: re-enabled -> acc-1 clears stale backoff/rateLimit and polls immediately; acc-rev stays revoked (same token).
+	files[0].Disabled = false
+	files[1].Disabled = false
+	s.RunOnce(context.Background())
+	if fetched["acc-1"] != 1 {
+		t.Fatalf("expected acc-1 polled immediately after re-enable, got %+v", fetched)
+	}
+	if fetched["acc-rev"] != 0 || !s.states["acc-rev"].authRevoked {
+		t.Fatalf("expected acc-rev to remain revoked without token change, fetched=%+v state=%+v", fetched, s.states["acc-rev"])
+	}
+
+	// PruneRemoved deletes absent entries while preserving refreshing ones.
+	s.states["acc-inflight"] = &accountScheduleState{hasQuota: true}
+	s.refreshing["acc-inflight"] = true
+	s.PruneRemoved([]abi.HostAuthFileEntry{{AuthIndex: "acc-rev", Provider: "codex"}})
+	if _, ok := s.states["acc-1"]; ok {
+		t.Fatal("expected acc-1 pruned")
+	}
+	if _, ok := s.states["acc-inflight"]; !ok {
+		t.Fatal("expected refreshing acc-inflight preserved")
+	}
+}
+
+func TestSchedulerTransientPauseExpiresAfterFiveHours(t *testing.T) {
+	now := time.Date(2026, 12, 16, 10, 0, 0, 0, time.UTC)
+	cfg := DefaultConfig()
+	cfg.AutoWarmupEnabled = true
+	cfg.AutoWarmupJitterSeconds = 0
+
+	host := stubHostAuthClient{
+		files: []abi.HostAuthFileEntry{{AuthIndex: "flaky-exp", Provider: "codex"}},
+	}
+	var triggers atomic.Int32
+	s := NewScheduler(cfg, host, nil, func(authIndex, model, effort, prompt string) TriggerResponse {
+		triggers.Add(1)
+		return TriggerResponse{OK: true, StatusCode: http.StatusOK}
+	})
+	s.now = func() time.Time { return now }
+	s.stagger = 0
+	s.usageFetcher = func(authIndex, ua, orig string, timeout time.Duration) (*WhamUsageSnapshot, error) {
+		return &WhamUsageSnapshot{Allowed: true, PrimaryWindow: nil}, nil
+	}
+	s.states["flaky-exp"] = &accountScheduleState{
+		pausedReason:    pauseReasonTransientFailures,
+		pausedAt:        now,
+		cycleRetryCount: maxTransientCycleFailures,
+		backoffUntil:    now.Add(30 * time.Minute),
+	}
+
+	now = now.Add(1 * time.Hour)
+	s.RunOnce(context.Background())
+	if triggers.Load() != 0 {
+		t.Fatalf("expected pause to remain active at 1h, got %d triggers", triggers.Load())
+	}
+
+	now = now.Add(4 * time.Hour)
+	s.RunOnce(context.Background())
+	if triggers.Load() != 1 {
+		t.Fatalf("expected transient pause to auto-clear at 5h and trigger, got %d triggers", triggers.Load())
+	}
+	if q := s.QuotaFor("flaky-exp"); q == nil || q.AutoWarmupPaused {
+		t.Fatalf("expected pause cleared after 5h recovery, got %+v", q)
+	}
 }

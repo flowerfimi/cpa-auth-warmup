@@ -510,8 +510,63 @@
 
     .status-counts {
       display: inline-flex;
+      flex-wrap: wrap;
       align-items: center;
-      gap: 12px;
+      gap: 6px 12px;
+    }
+
+    .status-strip-right {
+      display: inline-flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px 12px;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .status-time {
+      white-space: nowrap;
+    }
+
+    .status-time[hidden],
+    .inline-action-btn[hidden] {
+      display: none;
+    }
+
+    .inline-action-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 5px;
+      height: 26px;
+      padding: 0 9px;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--text-secondary);
+      font-family: inherit;
+      font-size: 12px;
+      font-weight: 500;
+      line-height: 1;
+      cursor: pointer;
+      white-space: nowrap;
+      transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+    }
+
+    .inline-action-btn:hover:not(:disabled) {
+      background: var(--surface-subtle);
+      border-color: var(--border-strong);
+      color: var(--text);
+    }
+
+    .inline-action-btn:disabled {
+      opacity: 0.55;
+      cursor: not-allowed;
+    }
+
+    .inline-action-btn .spinner {
+      width: 11px;
+      height: 11px;
+      border-width: 1.75px;
     }
 
     .banner {
@@ -634,6 +689,82 @@
       background: var(--warning-bg);
       border-color: var(--warning-border);
       color: var(--warning);
+    }
+
+    .pill-status-danger {
+      background: var(--danger-bg);
+      border-color: var(--danger-border);
+      color: var(--danger);
+    }
+
+    .status-note-box {
+      border-radius: 10px;
+      padding: 9px 11px;
+      background: var(--neutral-bg);
+      border: 1px solid var(--border);
+      color: var(--neutral-text);
+      font-size: 12px;
+      line-height: 1.48;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      min-width: 0;
+    }
+
+    .status-note-box.warn {
+      background: var(--warning-bg);
+      border-color: var(--warning-border);
+      color: var(--warning);
+    }
+
+    .status-note-head {
+      font-weight: 600;
+      color: var(--text-secondary);
+      font-variant-numeric: tabular-nums;
+      word-break: break-word;
+    }
+
+    .status-note-box.warn .status-note-head {
+      color: var(--warning);
+    }
+
+    .status-note-desc {
+      color: var(--text-muted);
+      word-break: break-word;
+    }
+
+    .status-note-box.warn .status-note-desc {
+      color: var(--warning);
+      opacity: 0.92;
+    }
+
+    .status-note-reason-row {
+      display: flex;
+      align-items: flex-end;
+      justify-content: space-between;
+      gap: 8px;
+      padding-top: 4px;
+      margin-top: 1px;
+      border-top: 1px solid rgba(15, 23, 42, 0.06);
+    }
+
+    .status-note-box.warn .status-note-reason-row {
+      border-top-color: rgba(180, 83, 9, 0.16);
+    }
+
+    .status-note-reason {
+      flex: 1;
+      min-width: 0;
+      font-size: 11.5px;
+      word-break: break-word;
+    }
+
+    .status-note-reason.is-clickable {
+      cursor: pointer;
+    }
+
+    .status-note-reason.is-clickable:hover {
+      text-decoration: underline;
     }
 
     .card-meta {
@@ -834,6 +965,13 @@
       color: var(--danger);
     }
 
+    .quota-note.subtle {
+      font-size: 11px;
+      color: var(--text-muted);
+      opacity: 0.88;
+      margin-top: 2px;
+    }
+
     .quota-note-clamp {
       display: -webkit-box;
       -webkit-line-clamp: 2;
@@ -941,6 +1079,12 @@
       color: var(--danger);
     }
 
+    .result-box.warn {
+      background: var(--warning-bg);
+      border-color: var(--warning-border);
+      color: var(--warning);
+    }
+
     .result-head {
       display: flex;
       flex-wrap: wrap;
@@ -974,6 +1118,17 @@
 
     .result-box.fail .result-preview {
       color: var(--danger);
+    }
+
+    .result-box.warn .result-preview {
+      color: var(--warning);
+    }
+
+    .result-hint {
+      font-size: 11.5px;
+      line-height: 1.45;
+      color: var(--text-secondary);
+      word-break: break-word;
     }
 
     .result-qa {
@@ -1156,6 +1311,60 @@
       color: var(--warning);
     }
 
+    .modal-summary.neutral {
+      border-color: var(--border);
+      background: var(--neutral-bg);
+      color: var(--neutral-text);
+    }
+
+    .modal-meta {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      padding: 9px 12px;
+      border-radius: 9px;
+      border: 1px solid var(--border);
+      background: var(--surface-subtle);
+      font-size: 12.5px;
+      line-height: 1.5;
+    }
+
+    .modal-meta-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px 10px;
+    }
+
+    .modal-meta-label {
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--text-secondary);
+      white-space: nowrap;
+    }
+
+    .modal-code {
+      font-family: var(--font-mono);
+      font-size: 12px;
+      padding: 1px 6px;
+      border-radius: var(--radius-sm);
+      background: var(--neutral-bg);
+      border: 1px solid var(--border);
+      color: var(--text);
+      word-break: break-all;
+    }
+
+    .modal-hint {
+      padding: 9px 12px;
+      border-radius: 9px;
+      border: 1px solid var(--primary-border);
+      background: var(--primary-soft);
+      color: #1e40af;
+      font-size: 12.5px;
+      line-height: 1.5;
+      word-break: break-word;
+    }
+
     .modal-pre {
       margin: 0;
       padding: 12px 14px;
@@ -1259,6 +1468,17 @@
 
       .auth-grid {
         grid-template-columns: 1fr;
+      }
+
+      .status-strip {
+        flex-direction: column;
+        align-items: flex-start;
+        gap: 6px;
+      }
+
+      .status-strip-right {
+        width: 100%;
+        justify-content: flex-start;
       }
     }
   </style>
@@ -1445,7 +1665,11 @@
 
     <div class="status-strip">
       <div id="status-counts" class="status-counts">正在加载认证列表...</div>
-      <div id="last-updated"></div>
+      <div class="status-strip-right">
+        <span id="last-scan" class="status-time" hidden></span>
+        <span id="last-updated" class="status-time"></span>
+        <button id="scan-now-btn" class="inline-action-btn" type="button" disabled title="请先开启自动预热">立即巡检</button>
+      </div>
     </div>
 
     <main id="auth-container"></main>
@@ -1527,7 +1751,9 @@
           last_scan_at: ''
         },
         autoWarmupUpdating: false,
+        scanTriggering: false,
         scheduleSaving: false,
+        bannerSource: '',
         autoRefreshTimer: null,
         quotaRefreshing: false,
         quotaPollTimer: null,
@@ -1572,7 +1798,9 @@
         errorBanner: document.getElementById('error-banner'),
         errorBannerText: document.getElementById('error-banner-text'),
         statusCounts: document.getElementById('status-counts'),
+        lastScan: document.getElementById('last-scan'),
         lastUpdated: document.getElementById('last-updated'),
+        scanNowBtn: document.getElementById('scan-now-btn'),
         authContainer: document.getElementById('auth-container'),
         detailModal: document.getElementById('detail-modal'),
         detailModalTitle: document.getElementById('detail-modal-title'),
@@ -1736,15 +1964,58 @@
         }
       }
 
-      function showBanner(message, type) {
+      function showBanner(message, type, source) {
         if (!message) {
+          state.bannerSource = '';
           el.errorBanner.classList.remove('show', 'info');
           el.errorBannerText.textContent = '';
           return;
         }
+        state.bannerSource = source || '';
         el.errorBannerText.textContent = message;
         el.errorBanner.classList.toggle('info', type === 'info');
         el.errorBanner.classList.add('show');
+      }
+
+      function extractServerErrorDetail(data) {
+        if (!data || typeof data !== 'object') return '';
+        const candidates = [data.error, data.message, data._rawText];
+        for (const candidate of candidates) {
+          if (typeof candidate === 'string' && candidate.trim()) {
+            return candidate.trim();
+          }
+        }
+        return '';
+      }
+
+      function formatManagementError(status, data, fallback) {
+        const code = typeof status === 'number' && Number.isFinite(status) ? status : 0;
+        const detail = extractServerErrorDetail(data);
+        const fb = fallback ? String(fallback).trim() : '';
+
+        if (code === 0) {
+          const suffix = detail ? ('：' + detail) : (fb ? ('：' + fb) : '');
+          return '网络连接异常，无法连接 CPA 管理接口' + suffix;
+        }
+        if (code === 401 || code === 403) {
+          return '管理密钥无效或权限不足（HTTP ' + code + '）';
+        }
+        if (code === 404) {
+          return '管理接口不存在（HTTP 404），请核对 CPA 版本是否为 v8.1.29+' + (detail ? ('：' + detail) : '');
+        }
+        if (code === 409) {
+          return '配置写入发生并发冲突（HTTP 409 / CAS），请刷新后重试' + (detail ? ('：' + detail) : '');
+        }
+        if (code >= 500) {
+          return 'CPA 服务内部异常（HTTP ' + code + '）' + (detail ? ('：' + detail) : '');
+        }
+        if (code >= 200 && code < 300) {
+          return detail || fb || '请求被拒绝';
+        }
+        if (detail) {
+          return detail.includes(String(code)) ? detail : ('HTTP ' + code + '：' + detail);
+        }
+        return fb ? ('HTTP ' + code + '：' + fb) : ('HTTP ' + code);
       }
 
       function buildAuthHeaders(extraHeaders) {
@@ -1804,10 +2075,35 @@
         }
       }
 
+      function isPrimaryExhausted(quota) {
+        return Boolean(
+          quota &&
+          typeof quota === 'object' &&
+          typeof quota.primary_used_percent === 'number' &&
+          quota.primary_used_percent >= 100
+        );
+      }
+
+      function isSecondaryExhausted(quota) {
+        return Boolean(
+          quota &&
+          typeof quota === 'object' &&
+          typeof quota.secondary_used_percent === 'number' &&
+          quota.secondary_used_percent >= 100
+        );
+      }
+
       function getEligibleAuths() {
         return state.auths.filter((a) => {
           const idx = String(a && a.auth_index ? a.auth_index : '').trim();
-          return Boolean(idx) && !Boolean(a.disabled) && !Boolean(a.unavailable);
+          if (!idx || Boolean(a.disabled) || Boolean(a.unavailable)) {
+            return false;
+          }
+          const q = a.quota && typeof a.quota === 'object' ? a.quota : null;
+          if (q && (Boolean(q.auth_revoked) || isPrimaryExhausted(q) || isSecondaryExhausted(q))) {
+            return false;
+          }
+          return true;
         });
       }
 
@@ -1899,6 +2195,20 @@
       function formatTime(date) {
         const pad = (n) => String(n).padStart(2, '0');
         return pad(date.getHours()) + ':' + pad(date.getMinutes()) + ':' + pad(date.getSeconds());
+      }
+
+      function formatIsoTime(isoStr) {
+        if (!isoStr || typeof isoStr !== 'string') return '';
+        const d = new Date(isoStr);
+        if (Number.isNaN(d.getTime())) return '';
+        return formatTime(d);
+      }
+
+      function isFutureIso(isoStr) {
+        if (!isoStr || typeof isoStr !== 'string') return false;
+        const d = new Date(isoStr);
+        if (Number.isNaN(d.getTime())) return false;
+        return d.getTime() > Date.now();
       }
 
       function formatMonthDayTime(isoStr, includeSeconds) {
@@ -2001,6 +2311,7 @@
         el.autoWarmupCheckbox.disabled = state.autoWarmupUpdating;
         el.autoWarmupToggle.classList.toggle('is-on', enabled);
         el.autoWarmupToggle.classList.toggle('is-busy', state.autoWarmupUpdating);
+        updateScanControls();
       }
 
       function formatDetailContent(raw) {
@@ -2122,8 +2433,56 @@
           state.modalCopyText = promptText ? ('问：' + promptText + '\n\n答：' + replyText) : replyText;
         } else {
           const promptText = opts.prompt ? String(opts.prompt).trim() : '';
+          const codeText = opts.code ? String(opts.code).trim() : '';
           const summaryText = opts.summary ? String(opts.summary).trim() : '';
+          const hintText = opts.hint ? String(opts.hint).trim() : '';
           const rawDetail = opts.detail ? String(opts.detail).trim() : summaryText;
+
+          if (codeText) {
+            const metaEl = document.createElement('div');
+            metaEl.className = 'modal-meta';
+            const metaRow = document.createElement('div');
+            metaRow.className = 'modal-meta-row';
+            const metaLabel = document.createElement('span');
+            metaLabel.className = 'modal-meta-label';
+            metaLabel.textContent = '错误代码';
+            const codeEl = document.createElement('code');
+            codeEl.className = 'modal-code';
+            codeEl.textContent = codeText;
+            metaRow.appendChild(metaLabel);
+            metaRow.appendChild(codeEl);
+            metaEl.appendChild(metaRow);
+            el.detailModalBody.appendChild(metaEl);
+          }
+
+          if (summaryText) {
+            const sSec = document.createElement('div');
+            sSec.className = 'modal-section';
+            const sHead = document.createElement('div');
+            sHead.className = 'modal-section-head';
+            sHead.textContent = '原因说明';
+            const sumEl = document.createElement('div');
+            const toneClass = opts.tone === 'warn' ? ' warn' : (opts.tone === 'neutral' ? ' neutral' : '');
+            sumEl.className = 'modal-summary' + toneClass;
+            sumEl.textContent = summaryText;
+            sSec.appendChild(sHead);
+            sSec.appendChild(sumEl);
+            el.detailModalBody.appendChild(sSec);
+          }
+
+          if (hintText) {
+            const hSec = document.createElement('div');
+            hSec.className = 'modal-section';
+            const hHead = document.createElement('div');
+            hHead.className = 'modal-section-head';
+            hHead.textContent = '处理建议';
+            const hintEl = document.createElement('div');
+            hintEl.className = 'modal-hint';
+            hintEl.textContent = hintText;
+            hSec.appendChild(hHead);
+            hSec.appendChild(hintEl);
+            el.detailModalBody.appendChild(hSec);
+          }
 
           if (promptText) {
             const qSec = document.createElement('div');
@@ -2134,7 +2493,7 @@
             qTag.className = 'result-qa-tag q';
             qTag.textContent = '问';
             const qLabel = document.createElement('span');
-            qLabel.textContent = '发送的提示词';
+            qLabel.textContent = opts.intercepted ? '待发送提示词（未发出）' : '发送的提示词';
             qHead.appendChild(qTag);
             qHead.appendChild(qLabel);
             const qBody = document.createElement('div');
@@ -2143,13 +2502,6 @@
             qSec.appendChild(qHead);
             qSec.appendChild(qBody);
             el.detailModalBody.appendChild(qSec);
-          }
-
-          if (summaryText && summaryText !== rawDetail) {
-            const sumEl = document.createElement('div');
-            sumEl.className = 'modal-summary' + (opts.tone === 'warn' ? ' warn' : '');
-            sumEl.textContent = summaryText;
-            el.detailModalBody.appendChild(sumEl);
           }
 
           const dSec = document.createElement('div');
@@ -2190,6 +2542,159 @@
         });
       }
 
+      function buildExpandableNoteRow(text, tone, titleAttr, hasExtra, onOpen) {
+        const row = document.createElement('div');
+        row.className = 'quota-note-row';
+
+        const noteEl = document.createElement('div');
+        noteEl.className = 'quota-note' + (tone ? ' ' + tone : '') + ' quota-note-clamp';
+        noteEl.textContent = text;
+        noteEl.title = titleAttr || text;
+
+        const moreBtn = document.createElement('button');
+        moreBtn.type = 'button';
+        moreBtn.className = 'detail-link';
+        if (tone === 'danger') {
+          moreBtn.style.color = 'var(--danger)';
+        } else if (tone === 'warn') {
+          moreBtn.style.color = 'var(--warning)';
+        }
+        moreBtn.textContent = '查看完整';
+        moreBtn.hidden = !hasExtra;
+
+        moreBtn.addEventListener('click', onOpen);
+        if (hasExtra) {
+          noteEl.classList.add('is-clickable');
+          noteEl.addEventListener('click', onOpen);
+        } else {
+          scheduleOverflowCheck([noteEl], () => {
+            moreBtn.hidden = false;
+            noteEl.classList.add('is-clickable');
+            noteEl.addEventListener('click', onOpen);
+          });
+        }
+
+        row.appendChild(noteEl);
+        row.appendChild(moreBtn);
+        return row;
+      }
+
+      function buildStatusNoteReasonRow(text, hasExtra, onOpen) {
+        const row = document.createElement('div');
+        row.className = 'status-note-reason-row';
+
+        const reasonEl = document.createElement('div');
+        reasonEl.className = 'status-note-reason quota-note-clamp';
+        reasonEl.textContent = text;
+        reasonEl.title = text;
+
+        const moreBtn = document.createElement('button');
+        moreBtn.type = 'button';
+        moreBtn.className = 'detail-link';
+        moreBtn.textContent = '查看完整';
+        moreBtn.hidden = !hasExtra;
+
+        moreBtn.addEventListener('click', onOpen);
+        if (hasExtra) {
+          reasonEl.classList.add('is-clickable');
+          reasonEl.addEventListener('click', onOpen);
+        } else {
+          scheduleOverflowCheck([reasonEl], () => {
+            moreBtn.hidden = false;
+            reasonEl.classList.add('is-clickable');
+            reasonEl.addEventListener('click', onOpen);
+          });
+        }
+
+        row.appendChild(reasonEl);
+        row.appendChild(moreBtn);
+        return row;
+      }
+
+      function renderStatusNoteBox(auth, accountLabel, isDisabled) {
+        const box = document.createElement('div');
+        const head = document.createElement('div');
+        head.className = 'status-note-head';
+
+        const noteText = auth.note ? String(auth.note).trim() : '';
+        const unavailReason = auth.unavailable_reason ? String(auth.unavailable_reason).trim() : '';
+        const statusMsg = auth.status_message ? String(auth.status_message).trim() : '';
+
+        if (isDisabled) {
+          box.className = 'status-note-box';
+          const modtimeStr = auth.modtime ? formatMonthDayTime(auth.modtime, false) : '';
+          head.textContent = modtimeStr ? ('已在 CPA 中禁用（' + modtimeStr + ' 更新）') : '已在 CPA 中禁用';
+          if (auth.modtime) {
+            head.title = String(auth.modtime);
+          }
+          box.appendChild(head);
+
+          const desc = document.createElement('div');
+          desc.className = 'status-note-desc';
+          desc.textContent = '不参与自动预热与额度巡检；若限额已重置，请先在 CPA 凭证管理中重新启用。';
+          box.appendChild(desc);
+
+          const summaryParts = [];
+          if (noteText) {
+            summaryParts.push('备注：' + noteText);
+          }
+          const reasonText = unavailReason || statusMsg;
+          if (reasonText && reasonText !== noteText) {
+            summaryParts.push('原因：' + reasonText);
+          }
+          const inlineReason = summaryParts.join(' · ');
+          if (inlineReason) {
+            const hasDistinctStatus = Boolean(statusMsg && statusMsg !== unavailReason && statusMsg !== noteText);
+            const rawDetail = hasDistinctStatus
+              ? (noteText ? ('备注：' + noteText + '\n' + statusMsg) : statusMsg)
+              : inlineReason;
+            const hasExtra = hasDistinctStatus || inlineReason.length > 80;
+            box.appendChild(
+              buildStatusNoteReasonRow(inlineReason, hasExtra, () => {
+                openDetailModal({
+                  mode: 'error',
+                  tone: 'neutral',
+                  title: '账号禁用说明',
+                  subtitle: [accountLabel, modtimeStr ? (modtimeStr + ' 更新') : ''].filter(Boolean).join(' · '),
+                  summary: inlineReason,
+                  hint: '若限额已重置或账号已恢复，请先在 CPA 凭证管理中重新启用；启用后将自动恢复巡检与预热。',
+                  detail: rawDetail
+                });
+              })
+            );
+          }
+          return box;
+        }
+
+        box.className = 'status-note-box warn';
+        const retryStr = auth.next_retry_after ? formatMonthDayTime(auth.next_retry_after, false) : '';
+        head.textContent = retryStr ? ('CPA 冷却中：预计 ' + retryStr + ' 恢复') : 'CPA 冷却中';
+        if (auth.next_retry_after) {
+          head.title = String(auth.next_retry_after);
+        }
+        box.appendChild(head);
+
+        const inlineReason = unavailReason || statusMsg;
+        if (inlineReason) {
+          const hasExtra = Boolean(statusMsg) || inlineReason.length > 60;
+          box.appendChild(
+            buildStatusNoteReasonRow(inlineReason, hasExtra, () => {
+              openDetailModal({
+                mode: 'error',
+                tone: 'warn',
+                title: '账号冷却详情',
+                subtitle: [accountLabel, retryStr ? ('预计 ' + retryStr + ' 恢复') : ''].filter(Boolean).join(' · '),
+                summary: inlineReason,
+                hint: '可等待冷却期结束，或点击卡片底部「发送预热请求」手动实时探活并测试。',
+                detail: statusMsg || unavailReason
+              });
+            })
+          );
+        }
+
+        return box;
+      }
+
       function renderQuotaBox(quota, accountLabel) {
         const box = document.createElement('div');
         box.className = 'quota-box';
@@ -2198,8 +2703,7 @@
           const primaryInactive = quota.window_active
             ? ''
             : (quota.check_error ? '状态未知' : '待激活');
-          const primaryDanger =
-            typeof quota.primary_used_percent === 'number' && quota.primary_used_percent >= 100;
+          const primaryDanger = isPrimaryExhausted(quota);
           box.appendChild(
             buildQuotaMetricRow(
               '5h 限额',
@@ -2220,8 +2724,7 @@
             (quota.has_secondary_window && quota.secondary_window_active === false)
               ? (quota.check_error ? '状态未知' : '待激活')
               : '';
-          const weeklyDanger =
-            typeof quota.secondary_used_percent === 'number' && quota.secondary_used_percent >= 100;
+          const weeklyDanger = isSecondaryExhausted(quota);
           box.appendChild(
             buildQuotaMetricRow(
               '周限额',
@@ -2243,6 +2746,60 @@
           footerNodes.push(nextEl);
         }
 
+        const waitReason = !quota.auto_warmup_paused && quota.auto_warmup_wait_reason
+          ? String(quota.auto_warmup_wait_reason).trim()
+          : '';
+        if (waitReason) {
+          const waitEl = document.createElement('div');
+          waitEl.className = 'quota-note';
+          waitEl.textContent = '等待中：' + waitReason;
+          waitEl.title = waitReason;
+          footerNodes.push(waitEl);
+        }
+
+        if (quota.rate_limit_until && isFutureIso(quota.rate_limit_until)) {
+          const rlRaw = String(quota.rate_limit_until).trim();
+          const rlShort = formatMonthDayTime(rlRaw, false);
+          const rlFull = formatMonthDayTime(rlRaw, true);
+          const rlLine = '限流退避至：' + rlShort;
+          const duplicatedByWait = Boolean(
+            waitReason && (
+              waitReason.includes(rlLine) ||
+              waitReason.includes(rlRaw) ||
+              ((waitReason.includes('429') || waitReason.includes('限流')) &&
+                (waitReason.includes(rlShort) || waitReason.includes(rlFull)))
+            )
+          );
+          if (!duplicatedByWait) {
+            const rlEl = document.createElement('div');
+            rlEl.className = 'quota-note warn';
+            rlEl.textContent = rlLine;
+            rlEl.title = rlRaw;
+            footerNodes.push(rlEl);
+          }
+        }
+
+        if (!quota.auto_warmup_paused && quota.backoff_until && isFutureIso(quota.backoff_until)) {
+          const boRaw = String(quota.backoff_until).trim();
+          const boEl = document.createElement('div');
+          boEl.className = 'quota-note warn';
+          boEl.textContent = '重试退避至：' + formatMonthDayTime(boRaw, true);
+          boEl.title = boRaw;
+          footerNodes.push(boEl);
+        }
+
+        const checkErrDetail = quota.check_error_detail ? String(quota.check_error_detail).trim() : '';
+        const checkErrHint = quota.check_error_hint ? String(quota.check_error_hint).trim() : '';
+        const lastAutoErrDetail = quota.last_auto_warmup_error_detail
+          ? String(quota.last_auto_warmup_error_detail).trim()
+          : '';
+        const lastAutoErrCode = quota.last_auto_warmup_error_code
+          ? String(quota.last_auto_warmup_error_code).trim()
+          : '';
+        const lastAutoErrHint = quota.last_auto_warmup_error_hint
+          ? String(quota.last_auto_warmup_error_hint).trim()
+          : '';
+
         if (quota.last_auto_warmup_at) {
           const lastTime = formatMonthDayTime(quota.last_auto_warmup_at, true);
           if (quota.last_auto_warmup_ok) {
@@ -2253,111 +2810,97 @@
             footerNodes.push(lastEl);
           } else {
             const errText = quota.last_auto_warmup_error ? String(quota.last_auto_warmup_error).trim() : '';
-            const errDetail = quota.last_auto_warmup_error_detail
-              ? String(quota.last_auto_warmup_error_detail).trim()
-              : '';
             const summaryLine = '上次自动预热：' + lastTime + ' · 失败' + (errText ? '（' + errText + '）' : '');
-            const row = document.createElement('div');
-            row.className = 'quota-note-row';
-            const lastEl = document.createElement('div');
-            lastEl.className = 'quota-note danger quota-note-clamp';
-            lastEl.textContent = summaryLine;
-            lastEl.title = errText || String(quota.last_auto_warmup_at);
-
-            const moreBtn = document.createElement('button');
-            moreBtn.type = 'button';
-            moreBtn.className = 'detail-link';
-            moreBtn.style.color = 'var(--danger)';
-            moreBtn.textContent = '查看完整';
-            const hasExtraDetail = Boolean(errDetail && errDetail !== errText);
-            moreBtn.hidden = !hasExtraDetail;
-
-            const openAutoErr = () => {
-              openDetailModal({
-                mode: 'error',
-                tone: 'danger',
-                title: '自动预热失败详情',
-                subtitle: [accountLabel, lastTime].filter(Boolean).join(' · '),
-                summary: errText || '自动预热失败',
-                detail: errDetail || errText
-              });
-            };
-
-            moreBtn.addEventListener('click', openAutoErr);
-            if (hasExtraDetail) {
-              lastEl.classList.add('is-clickable');
-              lastEl.addEventListener('click', openAutoErr);
-            } else {
-              scheduleOverflowCheck([lastEl], () => {
-                moreBtn.hidden = false;
-                lastEl.classList.add('is-clickable');
-                lastEl.addEventListener('click', openAutoErr);
-              });
-            }
-
-            row.appendChild(lastEl);
-            row.appendChild(moreBtn);
-            footerNodes.push(row);
+            const hasExtraDetail = Boolean((lastAutoErrDetail && lastAutoErrDetail !== errText) || lastAutoErrCode || lastAutoErrHint);
+            footerNodes.push(
+              buildExpandableNoteRow(
+                summaryLine,
+                'danger',
+                errText || String(quota.last_auto_warmup_at),
+                hasExtraDetail,
+                () => {
+                  openDetailModal({
+                    mode: 'error',
+                    tone: 'danger',
+                    title: '自动预热失败详情',
+                    subtitle: [accountLabel, lastTime].filter(Boolean).join(' · '),
+                    code: lastAutoErrCode,
+                    summary: errText || '自动预热失败',
+                    hint: lastAutoErrHint,
+                    detail: lastAutoErrDetail || errText
+                  });
+                }
+              )
+            );
           }
         }
 
         if (quota.auto_warmup_paused) {
-          const pausedEl = document.createElement('div');
           const reason = quota.auto_warmup_pause_reason
             ? String(quota.auto_warmup_pause_reason).trim()
             : '已暂停';
-          pausedEl.className = 'quota-note danger';
-          pausedEl.textContent = '自动预热已暂停：' + reason;
-          pausedEl.title = reason;
-          footerNodes.push(pausedEl);
+          const pauseDetail = checkErrDetail || lastAutoErrDetail;
+          const pauseCode = quota.auth_revoked ? 'token_revoked' : lastAutoErrCode;
+          const pauseHint = (checkErrDetail ? (checkErrHint || lastAutoErrHint) : (lastAutoErrHint || checkErrHint)) ||
+            (quota.auth_revoked ? '请在 CPA 中重新登录该账号；更换有效令牌后插件将自动恢复巡检与预热。' : '');
+          const hasExtraDetail = Boolean(pauseDetail || pauseHint || pauseCode || reason.length > 50);
+          footerNodes.push(
+            buildExpandableNoteRow(
+              '自动预热已暂停：' + reason,
+              'danger',
+              reason,
+              hasExtraDetail,
+              () => {
+                openDetailModal({
+                  mode: 'error',
+                  tone: 'danger',
+                  title: '自动预热已暂停详情',
+                  subtitle: accountLabel || '',
+                  code: pauseCode,
+                  summary: reason,
+                  hint: pauseHint,
+                  detail: pauseDetail || reason
+                });
+              }
+            )
+          );
         }
 
         if (quota.check_error) {
           const checkErr = String(quota.check_error).trim();
-          const checkErrDetail = quota.check_error_detail ? String(quota.check_error_detail).trim() : '';
-          const row = document.createElement('div');
-          row.className = 'quota-note-row';
-
-          const errEl = document.createElement('div');
-          errEl.className = 'quota-note warn quota-note-clamp';
-          errEl.textContent = '额度检查异常：' + checkErr;
-          errEl.title = checkErr;
-
-          const moreBtn = document.createElement('button');
-          moreBtn.type = 'button';
-          moreBtn.className = 'detail-link';
-          moreBtn.style.color = 'var(--warning)';
-          moreBtn.textContent = '查看完整';
-          const hasExtraDetail = Boolean(checkErrDetail && checkErrDetail !== checkErr);
-          moreBtn.hidden = !hasExtraDetail;
-
           const checkedTime = quota.last_checked_at ? formatMonthDayTime(quota.last_checked_at, true) : '';
-          const openCheckErr = () => {
-            openDetailModal({
-              mode: 'error',
-              tone: 'warn',
-              title: '额度检查异常详情',
-              subtitle: [accountLabel, checkedTime].filter(Boolean).join(' · '),
-              summary: checkErr,
-              detail: checkErrDetail || checkErr
-            });
-          };
+          const hasExtraDetail = Boolean((checkErrDetail && checkErrDetail !== checkErr) || checkErrHint);
+          footerNodes.push(
+            buildExpandableNoteRow(
+              '额度检查异常：' + checkErr,
+              'warn',
+              checkErr,
+              hasExtraDetail,
+              () => {
+                openDetailModal({
+                  mode: 'error',
+                  tone: 'warn',
+                  title: '额度检查异常详情',
+                  subtitle: [accountLabel, checkedTime].filter(Boolean).join(' · '),
+                  summary: checkErr,
+                  hint: checkErrHint,
+                  detail: checkErrDetail || checkErr
+                });
+              }
+            )
+          );
+        }
 
-          moreBtn.addEventListener('click', openCheckErr);
-          if (hasExtraDetail) {
-            errEl.classList.add('is-clickable');
-            errEl.addEventListener('click', openCheckErr);
-          } else {
-            scheduleOverflowCheck([errEl], () => {
-              moreBtn.hidden = false;
-              errEl.classList.add('is-clickable');
-              errEl.addEventListener('click', openCheckErr);
-            });
+        if (quota.last_checked_at) {
+          const checkedIso = String(quota.last_checked_at).trim();
+          const checkedClock = formatIsoTime(checkedIso);
+          if (checkedClock) {
+            const updatedEl = document.createElement('div');
+            updatedEl.className = 'quota-note subtle';
+            updatedEl.textContent = '额度更新：' + checkedClock;
+            updatedEl.title = checkedIso;
+            footerNodes.push(updatedEl);
           }
-
-          row.appendChild(errEl);
-          row.appendChild(moreBtn);
-          footerNodes.push(row);
         }
 
         if (footerNodes.length > 0) {
@@ -2414,7 +2957,43 @@
         }, QUOTA_POLL_INTERVAL_MS);
       }
 
+      function updateScanControls() {
+        const enabled = Boolean(state.autoWarmup && state.autoWarmup.enabled);
+        const lastScanRaw = enabled && state.autoWarmup.last_scan_at
+          ? String(state.autoWarmup.last_scan_at).trim()
+          : '';
+        const lastScanClock = formatIsoTime(lastScanRaw);
+        if (lastScanClock) {
+          el.lastScan.textContent = '上次巡检：' + lastScanClock;
+          el.lastScan.title = lastScanRaw;
+          el.lastScan.hidden = false;
+        } else {
+          el.lastScan.textContent = '';
+          el.lastScan.title = '';
+          el.lastScan.hidden = true;
+        }
+
+        el.scanNowBtn.textContent = '';
+        if (state.scanTriggering) {
+          el.scanNowBtn.disabled = true;
+          el.scanNowBtn.title = '正在触发后台巡检...';
+          const spinner = document.createElement('span');
+          spinner.className = 'spinner';
+          spinner.setAttribute('aria-hidden', 'true');
+          el.scanNowBtn.appendChild(spinner);
+          const label = document.createElement('span');
+          label.textContent = '巡检中...';
+          el.scanNowBtn.appendChild(label);
+          return;
+        }
+
+        el.scanNowBtn.disabled = !enabled || state.autoWarmupUpdating;
+        el.scanNowBtn.title = enabled ? '立即触发一次后台自动预热巡检' : '请先开启自动预热';
+        el.scanNowBtn.textContent = '立即巡检';
+      }
+
       function updateStatusStrip() {
+        updateScanControls();
         if (state.loadingList && state.auths.length === 0) {
           el.statusCounts.textContent = '正在加载认证列表...';
           return;
@@ -2422,8 +3001,14 @@
         const total = state.auths.length;
         const disabledCount = state.auths.filter((a) => Boolean(a.disabled)).length;
         const unavailableCount = state.auths.filter((a) => !Boolean(a.disabled) && Boolean(a.unavailable)).length;
+        const exhaustedCount = state.auths.filter(
+          (a) => !Boolean(a.disabled) && !Boolean(a.unavailable) && (isPrimaryExhausted(a.quota) || isSecondaryExhausted(a.quota))
+        ).length;
         const enabledCount = total - disabledCount;
         let summary = '共 ' + total + ' 个认证文件 · 已启用 ' + enabledCount + ' · 已禁用 ' + disabledCount;
+        if (exhaustedCount > 0) {
+          summary += ' · 限额已满 ' + exhaustedCount;
+        }
         if (unavailableCount > 0) {
           summary += ' · 冷却/不可用 ' + unavailableCount;
         }
@@ -2434,14 +3019,15 @@
       }
 
       function renderResultBox(result, accountLabel) {
+        const isIntercepted = !result.ok && Boolean(result.intercepted);
         const box = document.createElement('div');
-        box.className = 'result-box ' + (result.ok ? 'ok' : 'fail');
+        box.className = 'result-box ' + (result.ok ? 'ok' : (isIntercepted ? 'warn' : 'fail'));
 
         const head = document.createElement('div');
         head.className = 'result-head';
 
         const statusLabel = document.createElement('span');
-        statusLabel.textContent = result.ok ? '预热成功' : '预热失败';
+        statusLabel.textContent = result.ok ? '预热成功' : (isIntercepted ? '未发送（本地拦截）' : '预热失败');
         head.appendChild(statusLabel);
 
         const metrics = document.createElement('span');
@@ -2524,7 +3110,7 @@
             footer.hidden = false;
           });
         } else {
-          if (promptText) {
+          if (promptText && !isIntercepted) {
             const qa = document.createElement('div');
             qa.className = 'result-qa';
             const qRow = document.createElement('div');
@@ -2544,7 +3130,10 @@
           }
 
           const errText = result.error || '请求失败';
+          const errHint = result.error_hint ? String(result.error_hint).trim() : '';
+          const errCode = result.error_code ? String(result.error_code).trim() : '';
           const errDetail = result.error_detail ? String(result.error_detail).trim() : '';
+
           const preview = document.createElement('div');
           preview.className = 'result-preview';
           preview.textContent = errText;
@@ -2552,7 +3141,20 @@
           box.appendChild(preview);
           clampNodes.push(preview);
 
-          const hasExtraDetail = Boolean(errDetail && errDetail !== errText);
+          if (errHint) {
+            const hintEl = document.createElement('div');
+            hintEl.className = 'result-hint';
+            hintEl.textContent = errHint;
+            hintEl.title = errHint;
+            box.appendChild(hintEl);
+          }
+
+          const hasExtraDetail = Boolean(
+            (errDetail && errDetail !== errText) ||
+            errCode ||
+            errHint ||
+            (isIntercepted && promptText)
+          );
           const footer = document.createElement('div');
           footer.className = 'result-footer';
           footer.hidden = !hasExtraDetail;
@@ -2563,11 +3165,14 @@
           moreBtn.addEventListener('click', () => {
             openDetailModal({
               mode: 'error',
-              tone: 'danger',
-              title: '预热失败详情',
+              tone: isIntercepted ? 'warn' : 'danger',
+              title: isIntercepted ? '本地拦截详情' : '预热失败详情',
               subtitle: subtitle,
               prompt: promptText,
+              intercepted: isIntercepted,
+              code: errCode,
               summary: errText,
+              hint: errHint,
               detail: errDetail || errText
             });
           });
@@ -2589,6 +3194,10 @@
         const isDisabled = Boolean(auth.disabled);
         const isUnavailable = Boolean(auth.unavailable);
         const rawStatus = auth.status ? String(auth.status).trim() : '';
+        const quota = auth.quota && typeof auth.quota === 'object' ? auth.quota : null;
+        const isAuthRevoked = !isDisabled && Boolean(quota && quota.auth_revoked);
+        const isWeeklyExhausted = !isDisabled && isSecondaryExhausted(quota);
+        const isFiveHourExhausted = !isDisabled && isPrimaryExhausted(quota);
         const isCooldown = !isDisabled && (isUnavailable || rawStatus.toLowerCase() === 'error');
         const isInFlight = state.inFlight.has(authIndex);
         const result = state.results.get(authIndex);
@@ -2617,22 +3226,36 @@
         if (isDisabled) {
           statusPill.className = 'pill pill-disabled';
           statusPill.textContent = '已禁用';
+        } else if (isAuthRevoked) {
+          statusPill.className = 'pill pill-status-danger';
+          statusPill.textContent = '令牌失效';
+          statusPill.title = '登录令牌已失效或被吊销，请重新登录';
+        } else if (isWeeklyExhausted) {
+          statusPill.className = 'pill pill-status-danger';
+          statusPill.textContent = '周限额已满';
+        } else if (isFiveHourExhausted) {
+          statusPill.className = 'pill pill-status-warn';
+          statusPill.textContent = '5h 限额已满';
         } else if (isCooldown) {
           statusPill.className = 'pill pill-status-warn';
           statusPill.textContent = '冷却中';
-          const tipParts = [];
-          if (auth.next_retry_after) {
-            tipParts.push('预计恢复: ' + String(auth.next_retry_after));
-          }
-          if (auth.status_message) {
-            tipParts.push(String(auth.status_message));
-          }
-          if (tipParts.length > 0) {
-            statusPill.title = tipParts.join('\n');
-          }
         } else {
           statusPill.className = 'pill pill-enabled';
           statusPill.textContent = '正常';
+        }
+        if (isCooldown) {
+          const tipParts = [];
+          if (auth.next_retry_after) {
+            tipParts.push('预计恢复: ' + formatMonthDayTime(auth.next_retry_after, false));
+          }
+          if (auth.unavailable_reason) {
+            tipParts.push(String(auth.unavailable_reason));
+          } else if (auth.status_message) {
+            tipParts.push(String(auth.status_message));
+          }
+          if (tipParts.length > 0 && !statusPill.title) {
+            statusPill.title = tipParts.join('\n');
+          }
         }
         headTop.appendChild(statusPill);
         header.appendChild(headTop);
@@ -2669,9 +3292,16 @@
 
         card.appendChild(meta);
 
+        // Inline status explanation for disabled or cooldown cards
+        if (isDisabled) {
+          card.appendChild(renderStatusNoteBox(auth, primaryTitle, true));
+        } else if (isCooldown) {
+          card.appendChild(renderStatusNoteBox(auth, primaryTitle, false));
+        }
+
         // Quota & auto-warmup info
-        if (auth.quota && typeof auth.quota === 'object') {
-          card.appendChild(renderQuotaBox(auth.quota, primaryTitle));
+        if (quota) {
+          card.appendChild(renderQuotaBox(quota, primaryTitle));
         } else if (state.quotaRefreshing && !isDisabled) {
           card.appendChild(renderQuotaPlaceholder());
         }
@@ -2687,24 +3317,32 @@
 
         const btn = document.createElement('button');
         btn.type = 'button';
-        btn.className = 'btn ' + ((isDisabled || isCooldown) ? 'btn-subtle' : 'btn-primary') + ' trigger-btn';
-        btn.disabled = isInFlight || !authIndex;
-
-        if (isInFlight) {
-          const spinner = document.createElement('span');
-          spinner.className = 'spinner';
-          spinner.setAttribute('aria-hidden', 'true');
-          btn.appendChild(spinner);
-          const text = document.createElement('span');
-          text.textContent = '正在发送预热请求...';
-          btn.appendChild(text);
+        if (isDisabled) {
+          btn.className = 'btn btn-subtle trigger-btn';
+          btn.disabled = true;
+          btn.textContent = '账号已禁用';
+          btn.title = '请先在 CPA 凭证管理中重新启用该账号';
         } else {
-          btn.textContent = '发送预热请求';
-        }
+          const isMutedAction = isCooldown || isAuthRevoked || isWeeklyExhausted || isFiveHourExhausted;
+          btn.className = 'btn ' + (isMutedAction ? 'btn-subtle' : 'btn-primary') + ' trigger-btn';
+          btn.disabled = isInFlight || !authIndex;
 
-        btn.addEventListener('click', () => {
-          triggerWarmup(authIndex);
-        });
+          if (isInFlight) {
+            const spinner = document.createElement('span');
+            spinner.className = 'spinner';
+            spinner.setAttribute('aria-hidden', 'true');
+            btn.appendChild(spinner);
+            const text = document.createElement('span');
+            text.textContent = '正在发送预热请求...';
+            btn.appendChild(text);
+          } else {
+            btn.textContent = '发送预热请求';
+          }
+
+          btn.addEventListener('click', () => {
+            triggerWarmup(authIndex);
+          });
+        }
 
         actions.appendChild(btn);
         card.appendChild(actions);
@@ -2765,6 +3403,7 @@
 
       async function loadAuths(options) {
         const silent = Boolean(options && options.silent);
+        const force = Boolean(options && options.force);
         clearQuotaPoll();
         if (!silent) {
           clearAutoRefreshTimer();
@@ -2776,7 +3415,8 @@
         }
 
         try {
-          const resp = await fetch(API_AUTHS, {
+          const url = force ? (API_AUTHS + '?force=1') : API_AUTHS;
+          const resp = await fetch(url, {
             method: 'GET',
             headers: buildAuthHeaders({ Accept: 'application/json' })
           });
@@ -2786,9 +3426,10 @@
           if (resp.status === 401 || resp.status === 403) {
             state.quotaRefreshing = false;
             if (!silent) {
+              const errMsg = formatManagementError(resp.status, data);
               state.auths = [];
-              setKeyDrawerOpen(true, '管理接口鉴权失败（HTTP ' + resp.status + '），请输入有效的 Management Key 后重试。', true);
-              showBanner('鉴权失败（HTTP ' + resp.status + '）：请配置有效的管理密钥。');
+              setKeyDrawerOpen(true, errMsg + '，请输入有效的 Management Key 后重试。', true);
+              showBanner('加载认证列表失败：' + errMsg);
             }
             return;
           }
@@ -2796,8 +3437,7 @@
           if (!resp.ok) {
             state.quotaRefreshing = false;
             if (!silent) {
-              const errMsg = (data && (data.error || data.message || data._rawText)) || ('HTTP ' + resp.status);
-              showBanner('加载认证列表失败：' + errMsg);
+              showBanner('加载认证列表失败：' + formatManagementError(resp.status, data, '请求失败'));
             }
             return;
           }
@@ -2847,7 +3487,9 @@
           state.quotaRefreshing = Boolean(data && data.quota_refreshing);
           state.auths = (data && Array.isArray(data.auths)) ? data.auths : [];
           updateModelDatalist();
-          el.lastUpdated.textContent = '上次刷新：' + formatTime(new Date());
+          const refreshedAt = new Date();
+          el.lastUpdated.textContent = '上次刷新：' + formatTime(refreshedAt);
+          el.lastUpdated.title = refreshedAt.toISOString();
 
           if (state.quotaRefreshing) {
             scheduleQuotaPoll();
@@ -2857,7 +3499,7 @@
         } catch (err) {
           state.quotaRefreshing = false;
           if (!silent) {
-            showBanner('网络请求异常：' + (err && err.message ? err.message : String(err)));
+            showBanner('加载认证列表失败：' + formatManagementError(0, null, err && err.message ? err.message : String(err)));
           }
         } finally {
           if (!silent) {
@@ -2868,7 +3510,7 @@
         }
       }
 
-      async function triggerWarmup(authIndex) {
+      async function triggerWarmup(authIndex, opts) {
         if (!authIndex || state.inFlight.has(authIndex)) return;
 
         const model = getSelectedModel();
@@ -2900,16 +3542,22 @@
 
           const data = await parseJsonSafely(resp);
 
-          if (resp.status === 401 || resp.status === 403) {
-            setKeyDrawerOpen(true, '管理接口鉴权失败（HTTP ' + resp.status + '），请更新 Management Key 后重试。', true);
+          if ((resp.status === 401 || resp.status === 403) && !(data && typeof data.ok === 'boolean')) {
+            const errMsg = formatManagementError(resp.status, data);
+            setKeyDrawerOpen(true, errMsg + '，请更新 Management Key 后重试。', true);
             state.results.set(authIndex, {
               ok: false,
               status_code: resp.status,
               duration_ms: 0,
               model: model,
               auth_index: authIndex,
+              prompt: '',
               reply_preview: '',
-              error: '管理密钥无效或未配置'
+              error: errMsg,
+              error_detail: '',
+              error_code: '',
+              error_hint: '请点击右上角「管理密钥」更新有效的 Management Key 后重试。',
+              intercepted: false
             });
             return;
           }
@@ -2924,10 +3572,13 @@
               prompt: typeof data.prompt === 'string' ? data.prompt : '',
               reply_preview: data.reply_preview || '',
               error: data.error || (data.ok ? '' : '请求失败'),
-              error_detail: typeof data.error_detail === 'string' ? data.error_detail : ''
+              error_detail: typeof data.error_detail === 'string' ? data.error_detail : '',
+              error_code: typeof data.error_code === 'string' ? data.error_code.trim() : '',
+              error_hint: typeof data.error_hint === 'string' ? data.error_hint.trim() : '',
+              intercepted: Boolean(data.intercepted)
             });
           } else {
-            const fallbackErr = (data && (data.error || data.message || data._rawText)) || ('HTTP ' + resp.status);
+            const fallbackErr = formatManagementError(resp.status, data, '请求失败');
             state.results.set(authIndex, {
               ok: false,
               status_code: resp.status,
@@ -2937,7 +3588,10 @@
               prompt: '',
               reply_preview: '',
               error: fallbackErr,
-              error_detail: (data && data._rawText) ? String(data._rawText) : ''
+              error_detail: (data && data._rawText) ? String(data._rawText) : '',
+              error_code: '',
+              error_hint: '',
+              intercepted: false
             });
           }
         } catch (err) {
@@ -2947,28 +3601,40 @@
             duration_ms: 0,
             model: model,
             auth_index: authIndex,
+            prompt: '',
             reply_preview: '',
-            error: '网络异常：' + (err && err.message ? err.message : String(err))
+            error: formatManagementError(0, null, err && err.message ? err.message : String(err)),
+            error_detail: '',
+            error_code: '',
+            error_hint: '',
+            intercepted: false
           });
         } finally {
           state.inFlight.delete(authIndex);
           renderAuthList();
+          if (!(opts && opts.skipRefresh)) {
+            await loadAuths({ silent: true });
+          }
         }
       }
 
       async function triggerWarmupAll() {
         if (state.batchRunning || state.loadingList) return;
 
+        const totalCount = state.auths.length;
         const eligible = getEligibleAuths()
           .map((a) => String(a.auth_index || '').trim())
           .filter((idx) => idx && !state.inFlight.has(idx));
+        const skippedCount = Math.max(0, totalCount - eligible.length);
 
         if (eligible.length === 0) {
-          showBanner('当前没有可预热的可用认证文件（已跳过已禁用或冷却中的账号）。', 'info');
+          showBanner('当前没有可预热的可用认证文件（已跳过 ' + skippedCount + ' 个：已禁用、冷却中、令牌失效或限额已满）。', 'info', 'batch');
           return;
         }
 
-        showBanner('');
+        if (state.bannerSource !== 'persist') {
+          showBanner('');
+        }
         state.batchRunning = true;
         state.batchCompleted = 0;
         state.batchTotal = eligible.length;
@@ -2977,7 +3643,7 @@
         try {
           await Promise.allSettled(
             eligible.map((authIndex) =>
-              triggerWarmup(authIndex).finally(() => {
+              triggerWarmup(authIndex, { skipRefresh: true }).finally(() => {
                 state.batchCompleted += 1;
                 updateWarmupAllButton();
               })
@@ -2987,6 +3653,29 @@
           state.batchRunning = false;
           updateWarmupAllButton();
         }
+
+        let okCount = 0;
+        let failCount = 0;
+        let interceptedCount = 0;
+        for (const authIndex of eligible) {
+          const res = state.results.get(authIndex);
+          if (!res) {
+            failCount += 1;
+          } else if (res.ok) {
+            okCount += 1;
+          } else if (res.intercepted) {
+            interceptedCount += 1;
+          } else {
+            failCount += 1;
+          }
+        }
+
+        await loadAuths({ silent: true });
+        showBanner(
+          '批量预热完成：成功 ' + okCount + ' · 失败 ' + failCount + ' · 本地拦截 ' + interceptedCount + ' · 跳过 ' + skippedCount,
+          'info',
+          'batch'
+        );
       }
 
       function appendChangedDefaults(patch, autoWarmup) {
@@ -3019,18 +3708,17 @@
           const data = await parseJsonSafely(resp);
 
           if (resp.status === 401 || resp.status === 403) {
-            setKeyDrawerOpen(true, '管理接口鉴权失败（HTTP ' + resp.status + '），请更新 Management Key 后重试。', true);
-            return { ok: false, status: resp.status, error: 'HTTP ' + resp.status };
+            const errMsg = formatManagementError(resp.status, data);
+            setKeyDrawerOpen(true, errMsg + '，请更新 Management Key 后重试。', true);
+            return { ok: false, status: resp.status, error: errMsg };
           }
 
           if (!resp.ok) {
-            const rawDetail = data && (data.message || data.error || data._rawText);
-            const detail = rawDetail ? String(rawDetail).trim() : '';
-            const statusText = 'HTTP ' + resp.status;
-            const errMsg = detail
-              ? (detail.includes(String(resp.status)) ? detail : (statusText + ': ' + detail))
-              : statusText;
-            return { ok: false, status: resp.status, error: errMsg };
+            return {
+              ok: false,
+              status: resp.status,
+              error: formatManagementError(resp.status, data, '写入配置失败')
+            };
           }
 
           if (Object.prototype.hasOwnProperty.call(patch, 'default_model')) {
@@ -3048,7 +3736,7 @@
           return {
             ok: false,
             status: 0,
-            error: (err && err.message) ? err.message : String(err)
+            error: formatManagementError(0, null, err && err.message ? err.message : String(err))
           };
         }
       }
@@ -3082,14 +3770,14 @@
           const data = await parseJsonSafely(resp);
 
           if (resp.status === 401 || resp.status === 403) {
-            setKeyDrawerOpen(true, '管理接口鉴权失败（HTTP ' + resp.status + '），请更新 Management Key 后重试。', true);
-            showBanner('鉴权失败（HTTP ' + resp.status + '）：无法更新自动预热设置。');
+            const errMsg = formatManagementError(resp.status, data);
+            setKeyDrawerOpen(true, errMsg + '，请更新 Management Key 后重试。', true);
+            showBanner('更新自动预热设置失败：' + errMsg);
             return;
           }
 
           if (!resp.ok || (data && data.ok === false)) {
-            const errMsg = (data && (data.error || data.message || data._rawText)) || ('HTTP ' + resp.status);
-            showBanner('更新自动预热设置失败：' + errMsg);
+            showBanner('更新自动预热设置失败：' + formatManagementError(resp.status, data, '请求失败'));
             return;
           }
 
@@ -3111,23 +3799,87 @@
 
           const persistRes = await persistPluginConfig(configPatch);
           if (!persistRes.ok) {
-            showBanner('自动预热已在当前运行态生效，但写入 CPA 配置失败（' + persistRes.error + '），重启 CPA 后将恢复为 config.yaml 中的值。');
+            showBanner(
+              '自动预热已在当前运行态生效，但写入 CPA 配置失败（' + persistRes.error + '），重启 CPA 后将恢复为 config.yaml 中的值。',
+              'error',
+              'persist'
+            );
           } else {
             showBanner('');
           }
 
           if (scanNow) {
             const silentRefresh = !persistRes.ok;
+            clearAutoRefreshTimer();
             state.autoRefreshTimer = setTimeout(() => {
               state.autoRefreshTimer = null;
               loadAuths(silentRefresh ? { silent: true } : undefined);
             }, 1500);
           }
         } catch (err) {
-          showBanner('网络请求异常：' + (err && err.message ? err.message : String(err)));
+          showBanner('更新自动预热设置失败：' + formatManagementError(0, null, err && err.message ? err.message : String(err)));
         } finally {
           state.autoWarmupUpdating = false;
           updateAutoWarmupToggle();
+        }
+      }
+
+      async function triggerImmediateScan() {
+        if (state.scanTriggering || state.autoWarmupUpdating) return;
+        if (!state.autoWarmup || !state.autoWarmup.enabled) return;
+
+        state.scanTriggering = true;
+        clearAutoRefreshTimer();
+        updateScanControls();
+
+        try {
+          const resp = await fetch(API_AUTO_WARMUP, {
+            method: 'POST',
+            headers: buildAuthHeaders({
+              'Content-Type': 'application/json',
+              Accept: 'application/json'
+            }),
+            body: JSON.stringify({ scan_now: true })
+          });
+
+          const data = await parseJsonSafely(resp);
+
+          if (resp.status === 401 || resp.status === 403) {
+            const errMsg = formatManagementError(resp.status, data);
+            setKeyDrawerOpen(true, errMsg + '，请更新 Management Key 后重试。', true);
+            showBanner('触发立即巡检失败：' + errMsg, 'error', 'scan');
+            return;
+          }
+
+          if (!resp.ok || (data && data.ok === false)) {
+            showBanner('触发立即巡检失败：' + formatManagementError(resp.status, data, '请求失败'), 'error', 'scan');
+            return;
+          }
+
+          if (data && data.auto_warmup && typeof data.auto_warmup === 'object') {
+            state.autoWarmup = Object.assign({}, state.autoWarmup, data.auto_warmup);
+            updateAutoWarmupToggle();
+            updateScheduleControls();
+          }
+
+          if (state.bannerSource === 'scan') {
+            showBanner('');
+          }
+
+          clearAutoRefreshTimer();
+          state.autoRefreshTimer = setTimeout(() => {
+            state.autoRefreshTimer = null;
+            loadAuths({ silent: true });
+          }, 1500);
+        } catch (err) {
+          showBanner(
+            '触发立即巡检失败：' + formatManagementError(0, null, err && err.message ? err.message : String(err)),
+            'error',
+            'scan'
+          );
+        } finally {
+          state.scanTriggering = false;
+          updateScanControls();
         }
       }
 
@@ -3186,14 +3938,14 @@
           const data = await parseJsonSafely(resp);
 
           if (resp.status === 401 || resp.status === 403) {
-            setKeyDrawerOpen(true, '管理接口鉴权失败（HTTP ' + resp.status + '），请更新 Management Key 后重试。', true);
-            showBanner('鉴权失败（HTTP ' + resp.status + '）：无法保存定时设置。');
+            const errMsg = formatManagementError(resp.status, data);
+            setKeyDrawerOpen(true, errMsg + '，请更新 Management Key 后重试。', true);
+            showBanner('保存定时设置失败：' + errMsg);
             return;
           }
 
           if (!resp.ok || (data && data.ok === false)) {
-            const errMsg = (data && (data.error || data.message || data._rawText)) || ('HTTP ' + resp.status);
-            setScheduleStatus('保存失败：' + errMsg, true);
+            setScheduleStatus('保存失败：' + formatManagementError(resp.status, data, '请求失败'), true);
             return;
           }
 
@@ -3229,11 +3981,15 @@
             loadAuths();
           } else {
             setScheduleStatus('当前运行态已生效，但写入 CPA 配置失败：' + persistRes.error, true);
-            showBanner('定时设置已在当前运行态生效，但写入 CPA 配置失败（' + persistRes.error + '），重启 CPA 后将恢复为 config.yaml 中的值。');
+            showBanner(
+              '定时设置已在当前运行态生效，但写入 CPA 配置失败（' + persistRes.error + '），重启 CPA 后将恢复为 config.yaml 中的值。',
+              'error',
+              'persist'
+            );
             loadAuths({ silent: true });
           }
         } catch (err) {
-          setScheduleStatus('网络异常：' + (err && err.message ? err.message : String(err)), true);
+          setScheduleStatus('保存失败：' + formatManagementError(0, null, err && err.message ? err.message : String(err)), true);
         } finally {
           state.scheduleSaving = false;
           el.scheduleSaveBtn.disabled = false;
@@ -3316,7 +4072,11 @@
       });
 
       el.refreshBtn.addEventListener('click', () => {
-        loadAuths();
+        loadAuths({ force: true });
+      });
+
+      el.scanNowBtn.addEventListener('click', () => {
+        triggerImmediateScan();
       });
 
       el.scheduleToggleBtn.addEventListener('click', () => {
@@ -3414,6 +4174,7 @@
 
       window.addEventListener('beforeunload', () => {
         clearQuotaPoll();
+        clearAutoRefreshTimer();
       });
 
       // Bootstrap
