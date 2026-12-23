@@ -395,6 +395,17 @@
       border-color: var(--primary-hover);
     }
 
+    .btn-warn {
+      background: var(--warning);
+      border-color: var(--warning);
+      color: #ffffff;
+    }
+
+    .btn-warn:hover:not(:disabled) {
+      background: #92400e;
+      border-color: #92400e;
+    }
+
     .btn-ghost {
       background: transparent;
       border-color: transparent;
@@ -1217,6 +1228,40 @@
       font-family: var(--font-sans);
     }
 
+    .modal-dialog-sm {
+      width: min(480px, calc(100vw - 32px));
+    }
+
+    .modal-footer {
+      display: flex;
+      align-items: center;
+      justify-content: flex-end;
+      gap: 10px;
+      padding: 12px 18px;
+      border-top: 1px solid var(--border);
+      background: var(--surface-subtle);
+    }
+
+    .risk-list {
+      margin: 0;
+      padding-left: 18px;
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+      font-size: 12.5px;
+      line-height: 1.55;
+      color: var(--text-secondary);
+    }
+
+    .risk-list code {
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+      padding: 1px 5px;
+      border-radius: 4px;
+      background: var(--neutral-bg);
+      color: var(--text);
+    }
+
     .modal-header {
       display: flex;
       align-items: flex-start;
@@ -1691,6 +1736,32 @@
     </div>
   </div>
 
+  <div id="risk-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="risk-modal-title">
+    <div class="modal-dialog modal-dialog-sm">
+      <div class="modal-header">
+        <div class="modal-title-wrap">
+          <h2 id="risk-modal-title" class="modal-title">开启自动预热风险提示</h2>
+          <p class="modal-subtitle">开启前请确认以下影响与潜在风险</p>
+        </div>
+        <div class="modal-header-actions">
+          <button id="risk-modal-close" class="btn btn-ghost modal-close-btn" type="button" aria-label="关闭">&times;</button>
+        </div>
+      </div>
+      <div class="modal-body">
+        <div class="modal-summary warn">自动预热会在后台定期查询各 Codex OAuth 账号的额度，并在 5h 或周限额重置后自动发送预热请求，可能提高上游风控检测概率，导致掉登录（token_revoked）或账号受限。</div>
+        <ul class="risk-list">
+          <li>后台将按巡检间隔持续请求 <code>wham/usage</code>，并在窗口到期后自动向已启用账号发起 <code>/v1/responses</code> 预热请求。</li>
+          <li>窗口重置后自动预热会立即激活新的 5h / 7 天计时周期，并消耗少量额度。</li>
+          <li>确认开启后会同步写入 CPA <code>config.yaml</code>，重启后仍保持开启，可随时在此页面关闭。</li>
+        </ul>
+      </div>
+      <div class="modal-footer">
+        <button id="risk-modal-cancel" class="btn" type="button">取消</button>
+        <button id="risk-modal-confirm" class="btn btn-warn" type="button">已知晓风险，确认开启</button>
+      </div>
+    </div>
+  </div>
+
   <script>
     (() => {
       'use strict';
@@ -1807,7 +1878,11 @@
         detailModalSubtitle: document.getElementById('detail-modal-subtitle'),
         detailModalCopy: document.getElementById('detail-modal-copy'),
         detailModalClose: document.getElementById('detail-modal-close'),
-        detailModalBody: document.getElementById('detail-modal-body')
+        detailModalBody: document.getElementById('detail-modal-body'),
+        riskModal: document.getElementById('risk-modal'),
+        riskModalClose: document.getElementById('risk-modal-close'),
+        riskModalCancel: document.getElementById('risk-modal-cancel'),
+        riskModalConfirm: document.getElementById('risk-modal-confirm')
       };
 
       function safeStorageGet(storage, key) {
@@ -2717,7 +2792,7 @@
 
         const showWeekly =
           Boolean(quota.has_secondary_window) ||
-          typeof quota.secondary_used_percent === 'number' ||
+          (typeof quota.secondary_used_percent === 'number' && quota.secondary_used_percent > 0) ||
           Boolean(quota.secondary_reset_at);
         if (showWeekly) {
           const weeklyInactive =
@@ -4062,9 +4137,45 @@
         }
       });
 
+      function openAutoWarmupRiskModal() {
+        el.riskModal.classList.add('open');
+        if (el.riskModalCancel && typeof el.riskModalCancel.focus === 'function') {
+          el.riskModalCancel.focus();
+        }
+      }
+
+      function closeAutoWarmupRiskModal() {
+        el.riskModal.classList.remove('open');
+        updateAutoWarmupToggle();
+      }
+
       el.autoWarmupCheckbox.addEventListener('change', () => {
         const nextEnabled = el.autoWarmupCheckbox.checked;
-        updateAutoWarmup(nextEnabled, nextEnabled);
+        if (nextEnabled) {
+          el.autoWarmupCheckbox.checked = Boolean(state.autoWarmup && state.autoWarmup.enabled);
+          openAutoWarmupRiskModal();
+          return;
+        }
+        updateAutoWarmup(false, false);
+      });
+
+      el.riskModalClose.addEventListener('click', () => {
+        closeAutoWarmupRiskModal();
+      });
+
+      el.riskModalCancel.addEventListener('click', () => {
+        closeAutoWarmupRiskModal();
+      });
+
+      el.riskModal.addEventListener('click', (e) => {
+        if (e.target === el.riskModal) {
+          closeAutoWarmupRiskModal();
+        }
+      });
+
+      el.riskModalConfirm.addEventListener('click', () => {
+        el.riskModal.classList.remove('open');
+        updateAutoWarmup(true, true);
       });
 
       el.warmupAllBtn.addEventListener('click', () => {
@@ -4167,8 +4278,12 @@
       });
 
       document.addEventListener('keydown', (e) => {
-        if (e.key === 'Escape' && el.detailModal.classList.contains('open')) {
-          closeDetailModal();
+        if (e.key === 'Escape') {
+          if (el.riskModal.classList.contains('open')) {
+            closeAutoWarmupRiskModal();
+          } else if (el.detailModal.classList.contains('open')) {
+            closeDetailModal();
+          }
         }
       });
 

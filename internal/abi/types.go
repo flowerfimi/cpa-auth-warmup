@@ -177,6 +177,9 @@ type HostAuthFileEntry struct {
 	StatusMessage  string `json:"status_message,omitempty"`
 	Disabled       bool   `json:"disabled,omitempty"`
 	Unavailable    bool   `json:"unavailable,omitempty"`
+	RuntimeOnly    bool   `json:"runtime_only,omitempty"`
+	Source         string `json:"source,omitempty"`
+	Path           string `json:"path,omitempty"`
 	ModTime        string `json:"modtime,omitempty"`
 	UpdatedAt      string `json:"updated_at,omitempty"`
 	LastRefresh    string `json:"last_refresh,omitempty"`

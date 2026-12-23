@@ -225,7 +225,7 @@ func TestHandleResourceUI(t *testing.T) {
 	if strings.Contains(body, "/v0/management/plugins/cpa-auth-warmup/config") {
 		t.Fatal("expected embedded index.html not to contain legacy v0 plugin config endpoint")
 	}
-	for _, marker := range []string{"force=1", "未发送（本地拦截）", "立即巡检", "status-note-box", "账号已禁用"} {
+	for _, marker := range []string{"force=1", "未发送（本地拦截）", "立即巡检", "status-note-box", "账号已禁用", "开启自动预热风险提示", "risk-modal"} {
 		if !strings.Contains(body, marker) {
 			t.Fatalf("expected embedded index.html to contain marker %q", marker)
 		}
@@ -269,6 +269,43 @@ func TestHandleListAuths(t *testing.T) {
 				AuthIndex: "idx-mistral",
 				Name:      "mistral-account.json",
 				Provider:  "mistral",
+			},
+			{
+				ID:          "codex:apikey:11f040da0b71",
+				AuthIndex:   "idx-codex-apikey-full",
+				Name:        "codex:apikey:11f040da0b71",
+				Provider:    "codex",
+				Type:        "codex",
+				AccountType: "api_key",
+				Source:      "config",
+				RuntimeOnly: true,
+			},
+			{
+				ID:        "codex-runtime-only",
+				AuthIndex: "idx-codex-runtime",
+				Name:      "codex-runtime-only",
+				Provider:  "codex",
+				RuntimeOnly: true,
+			},
+			{
+				ID:       "codex-config-source",
+				AuthIndex: "idx-codex-config",
+				Name:     "codex-config-source",
+				Provider: "codex",
+				Source:   "config",
+			},
+			{
+				ID:          "codex-file-apikey.json",
+				AuthIndex:   "idx-codex-file-apikey",
+				Name:        "codex-file-apikey.json",
+				Provider:    "codex",
+				AccountType: "api_key",
+			},
+			{
+				ID:        "codex:apikey:legacy-stub",
+				AuthIndex: "idx-codex-apikey-prefix",
+				Name:      "codex:apikey:legacy-stub",
+				Provider:  "codex",
 			},
 		},
 		models: []abi.HostAuthModelsEntry{

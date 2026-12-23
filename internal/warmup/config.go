@@ -19,7 +19,7 @@ var embeddedCodexInstructions string
 
 const (
 	PluginID      = "cpa-auth-warmup"
-	PluginVersion = "0.4.4"
+	PluginVersion = "0.4.5"
 
 	DefaultModel                  = "gpt-6-luna"
 	DefaultReasoningEffort        = "low"

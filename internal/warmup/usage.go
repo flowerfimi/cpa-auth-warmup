@@ -176,10 +176,25 @@ func (s *WhamUsageSnapshot) EligibleForWarmup(auth abi.HostAuthFileEntry) bool {
 	return true
 }
 
-// IsCodexAuth returns true only for GPT Codex credentials (provider=="codex" or type=="codex").
+// IsCodexAuth returns true only for file-backed Codex OAuth credentials, excluding
+// non-Codex entries and config-backed/runtime-only API keys (e.g. CPA v8.1.34+ codex:apikey:*).
 func IsCodexAuth(f abi.HostAuthFileEntry) bool {
-	return strings.EqualFold(strings.TrimSpace(f.Provider), "codex") ||
-		strings.EqualFold(strings.TrimSpace(f.Type), "codex")
+	if !strings.EqualFold(strings.TrimSpace(f.Provider), "codex") &&
+		!strings.EqualFold(strings.TrimSpace(f.Type), "codex") {
+		return false
+	}
+	if f.RuntimeOnly {
+		return false
+	}
+	if strings.EqualFold(strings.TrimSpace(f.Source), "config") ||
+		strings.EqualFold(strings.TrimSpace(f.AccountType), "api_key") {
+		return false
+	}
+	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(f.ID)), "codex:apikey:") ||
+		strings.HasPrefix(strings.ToLower(strings.TrimSpace(f.Name)), "codex:apikey:") {
+		return false
+	}
+	return true
 }
 
 type codexAuthFileJSON struct {
